@@ -1,3 +1,5 @@
+import 'package:best_u/services/entitlement_service.dart';
+import 'package:best_u/services/exercise_performance.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -19,6 +21,20 @@ class ApiService {
   final FirebaseAuth _auth = FirebaseAuth.instance;
   final FirebaseFirestore _db = FirebaseFirestore.instance;
   final LocalWorkoutPlanService _localPlan = LocalWorkoutPlanService();
+
+  static Map<String, dynamic>? _progressSummaryCache;
+  static List<Map<String, dynamic>>? _weightHistoryCache;
+  static List<Map<String, dynamic>>? _personalBestsCache;
+  static Map<String, dynamic>? _transformationPhotosCache;
+  static DateTime? _progressCacheTime;
+
+  static void clearProgressCache() {
+    _progressSummaryCache = null;
+    _weightHistoryCache = null;
+    _personalBestsCache = null;
+    _transformationPhotosCache = null;
+    _progressCacheTime = null;
+  }
 
   User get _currentUser {
     final user = _auth.currentUser;
@@ -107,11 +123,14 @@ class ApiService {
       ...userData,
       'weight': currentWeight,
       'currentWeight': currentWeight,
+      if (currentWeight is num && currentWeight > 0) ...{
+        'firstDayWeight': currentWeight,
+        'startWeight': currentWeight,
+      },
       'goal': goal,
       'goals': userData['goals'] ?? [goal ?? 'Weight Loss'],
       'experienceLevel': userData['fitnessLevel'] ?? 'Beginner',
       'onboardingCompleted': markCompleted,
-      'subscriptionStatus': 'active',
       'currentWeek': 1,
       'currentDay': 1,
       'updatedAt': FieldValue.serverTimestamp(),
@@ -551,10 +570,12 @@ class ApiService {
   }
 
   Future<ApiResponse> logSet(Map<String, dynamic> setData) async {
-    final doc = await _userRef.collection('exerciseLogs').add({
-      ...setData,
-      'loggedAt': FieldValue.serverTimestamp(),
-    });
+    final id = setData['logId'] as String?;
+    final doc = id == null
+        ? _userRef.collection('exerciseLogs').doc()
+        : _userRef.collection('exerciseLogs').doc(id);
+    await doc.set({...setData, 'loggedAt': FieldValue.serverTimestamp()});
+    clearProgressCache();
     return _ok({'id': doc.id, ...setData}, statusCode: 201);
   }
 
@@ -616,12 +637,16 @@ class ApiService {
     final result = <String, List<Map<String, dynamic>>>{};
     if (exerciseNames.isEmpty) return result;
     try {
-      final snapshot = await _userRef
-          .collection('exerciseLogs')
-          .where('exerciseName', whereIn: exerciseNames.take(10).toList())
-          .get();
-
-      final docs = snapshot.docs.map((doc) => doc.data()).toList();
+      final names = exerciseNames.toSet().toList();
+      final docs = <Map<String, dynamic>>[];
+      for (var offset = 0; offset < names.length; offset += 10) {
+        final snapshot = await _userRef
+            .collection('exerciseLogs')
+            .where('exerciseName',
+                whereIn: names.skip(offset).take(10).toList())
+            .get();
+        docs.addAll(snapshot.docs.map((doc) => doc.data()));
+      }
       docs.sort((a, b) {
         final aDate =
             _dateFrom(a['loggedAt']) ?? DateTime.fromMillisecondsSinceEpoch(0);
@@ -636,15 +661,37 @@ class ApiService {
         final name = data['exerciseName']?.toString();
         if (name == null) continue;
         final setNum = (data['setNumber'] as num?)?.toInt() ?? 1;
+        final weekNumber = _weekNumberFromExerciseLog(data);
         seen[name] ??= {};
-        if (seen[name]!.contains(setNum)) continue;
+        if (seen[name]!.contains(setNum)) {
+          final previous =
+              result[name]!.firstWhere((s) => s['setNumber'] == setNum);
+          final weight = (data['weight'] as num?)?.toDouble() ?? 0.0;
+          final reps = (data['reps'] as num?)?.toInt() ?? 0;
+          final bestWeight = previous['bestWeight'] as double;
+          final bestReps = previous['bestReps'] as int;
+          if (beatsPerformance(reps, weight, bestReps, bestWeight)) {
+            previous['bestWeight'] = weight;
+            previous['bestReps'] = reps;
+          }
+          _recordWeekResult(previous, weekNumber, reps, weight);
+          continue;
+        }
         seen[name]!.add(setNum);
         result[name] ??= [];
-        result[name]!.add({
+        final record = <String, dynamic>{
           'setNumber': setNum,
+          'bestReps': (data['reps'] as num?)?.toInt() ?? 0,
+          'bestWeight': (data['weight'] as num?)?.toDouble() ?? 0.0,
           'reps': (data['reps'] as num?)?.toInt() ?? 0,
           'weight': (data['weight'] as num?)?.toDouble() ?? 0.0,
-        });
+        };
+        _recordWeekResult(
+            record,
+            weekNumber,
+            (data['reps'] as num?)?.toInt() ?? 0,
+            (data['weight'] as num?)?.toDouble() ?? 0.0);
+        result[name]!.add(record);
       }
     } catch (e) {
       debugPrint('getLastResultsForExercises error: $e');
@@ -652,7 +699,61 @@ class ApiService {
     return result;
   }
 
-  Future<ApiResponse> getProgressSummary() async {
+  int? _weekNumberFromExerciseLog(Map<String, dynamic> data) {
+    final explicit = (data['weekNumber'] as num?)?.toInt();
+    if (explicit != null && explicit > 0) return explicit;
+    final workoutId = data['workoutId']?.toString() ?? '';
+    final match = RegExp(r'local_(?:(?:beginner|advanced)_)?w(\d+)_d\d+')
+        .firstMatch(workoutId);
+    return match == null ? null : int.tryParse(match.group(1)!);
+  }
+
+  /// Orders exercise results by training week first, then by record time.
+  /// This keeps progress anchored to the first workout's set 2 result even
+  /// when server timestamps arrive out of order.
+  int _compareExerciseLogs(
+    Map<String, dynamic> a,
+    Map<String, dynamic> b,
+  ) {
+    final weekA = _weekNumberFromExerciseLog(a);
+    final weekB = _weekNumberFromExerciseLog(b);
+    if (weekA != null && weekB != null && weekA != weekB) {
+      return weekA.compareTo(weekB);
+    }
+
+    final dateA = _dateFrom(a['loggedAt']);
+    final dateB = _dateFrom(b['loggedAt']);
+    if (dateA != null && dateB != null && dateA != dateB) {
+      return dateA.compareTo(dateB);
+    }
+
+    if (weekA != null && weekB != null && weekA != weekB) {
+      return weekA.compareTo(weekB);
+    }
+    return 0;
+  }
+
+  void _recordWeekResult(
+      Map<String, dynamic> record, int? weekNumber, int reps, double weight) {
+    if (weekNumber == null) return;
+    final repsKey = 'week${weekNumber}Reps';
+    final weightKey = 'week${weekNumber}Weight';
+    final previousReps = (record[repsKey] as num?)?.toInt() ?? 0;
+    if (reps > previousReps) {
+      record[repsKey] = reps;
+      record[weightKey] = weight;
+    }
+  }
+
+  Future<ApiResponse> getProgressSummary({bool forceRefresh = false}) async {
+    final now = DateTime.now();
+    if (!forceRefresh &&
+        _progressSummaryCache != null &&
+        _progressCacheTime != null &&
+        now.difference(_progressCacheTime!).inMinutes < 5) {
+      return _ok(_progressSummaryCache!);
+    }
+
     final profile = await _ensureProfile();
     final completionsSnapshot =
         await _userRef.collection('workoutCompletions').get();
@@ -710,6 +811,59 @@ class ApiService {
         ? double.parse((lastWeight - firstWeight).toStringAsFixed(1))
         : 0.0;
 
+    // Strength & Set Volume Increase % Calculations
+    double totalVolumeKg = 0.0;
+    double firstTotalVolume = 0.0;
+    double latestTotalVolume = 0.0;
+    final Map<String, List<Map<String, dynamic>>> logsByExercise = {};
+
+    for (final log in workingSetHistory(exerciseLogs)) {
+      final name = log['exerciseName']?.toString();
+      if (name == null || name.isEmpty) continue;
+      final w = (log['weight'] as num?)?.toDouble() ?? 0.0;
+      final r = (log['reps'] as num?)?.toInt() ?? 0;
+      if (performanceMetric(r, w) == null) continue;
+      logsByExercise.putIfAbsent(name, () => []).add(log);
+      totalVolumeKg += w * r;
+    }
+
+    final List<double> strengthIncreases = [];
+    logsByExercise.forEach((name, logs) {
+      logs.sort(_compareExerciseLogs);
+      final first = logs.first;
+      final latest = logs.last;
+
+      final fw = (first['weight'] as num?)?.toDouble() ?? 0.0;
+      final fr = (first['reps'] as num?)?.toInt() ?? 0;
+      final lw = (latest['weight'] as num?)?.toDouble() ?? 0.0;
+      final lr = (latest['reps'] as num?)?.toInt() ?? 0;
+
+      final fVol = fw * fr;
+      final lVol = lw * lr;
+      firstTotalVolume += fVol;
+      latestTotalVolume += lVol;
+
+      final increase = performanceIncrease(lr, lw, fr, fw);
+      if (increase != null) strengthIncreases.add(increase);
+    });
+
+    final double avgStrengthIncrease = strengthIncreases.isNotEmpty
+        ? double.parse((strengthIncreases.reduce((a, b) => a + b) /
+                strengthIncreases.length)
+            .toStringAsFixed(1))
+        : 0.0;
+
+    final double volumeIncreasePercent = firstTotalVolume > 0
+        ? double.parse(
+            (((latestTotalVolume - firstTotalVolume) / firstTotalVolume) * 100)
+                .toStringAsFixed(1))
+        : 0.0;
+
+    final double weightLostValue = firstWeight != null && lastWeight != null
+        ? double.parse(
+            (firstWeight - lastWeight).clamp(0.0, 999.0).toStringAsFixed(1))
+        : 0.0;
+
     // Dynamic Mastered Workouts Banner
     final masteredBanner = completions.isEmpty
         ? "Start your first workout today to track your progress!"
@@ -720,7 +874,7 @@ class ApiService {
     if (exerciseLogs.isNotEmpty) {
       double maxWeight = 0.0;
       String strongestExercise = '';
-      for (final log in exerciseLogs) {
+      for (final log in workingSetHistory(exerciseLogs)) {
         final w = (log['weight'] as num?)?.toDouble() ?? 0.0;
         if (w > maxWeight) {
           maxWeight = w;
@@ -735,22 +889,15 @@ class ApiService {
 
     final heartRate = completions.isEmpty ? (profile['heartRate'] ?? 72) : 132;
 
-    return _ok({
-      'totalWorkoutMinutes': totalWorkoutMinutes == 0
-          ? (profile['totalWorkoutMinutes'] ?? 0)
-          : totalWorkoutMinutes,
-      'workoutIncreasePercent': completedThisWeek,
-      'weightLost': weightTrend.abs(),
+    final summaryData = {
+      'strengthIncreasePercent': avgStrengthIncrease,
+      'volumeIncreasePercent': volumeIncreasePercent,
+      'totalVolumeKg': double.parse(totalVolumeKg.toStringAsFixed(1)),
+      'weightLost': weightLostValue,
       'weightTrend': weightTrend,
-      'proteinPercentage': profile['proteinPercentage'] ?? 12,
       'completionRate': completions.isEmpty
           ? (profile['completionRate'] ?? 0)
           : ((completedThisWeek / 6) * 100).clamp(0, 100).round(),
-      'avgTime': double.parse((avgTime as num).toStringAsFixed(1)),
-      'totalCalories': totalWorkoutMinutes == 0
-          ? (profile['totalCalories'] ?? 0)
-          : totalWorkoutMinutes * 7,
-      'heartRate': heartRate,
       'completedThisWeek': completedThisWeek,
       'totalThisWeek': 6,
       'completedThisMonth': completedThisMonth,
@@ -758,7 +905,21 @@ class ApiService {
       'strongestLiftBanner': strongestLiftBanner,
       'weeklyWorkouts': _weeklyWorkoutData(completions),
       'strengthLevels': _strengthLevelData(exerciseLogs),
-    });
+      'totalWorkoutMinutes': totalWorkoutMinutes == 0
+          ? (profile['totalWorkoutMinutes'] ?? 0)
+          : totalWorkoutMinutes,
+      'workoutIncreasePercent': completedThisWeek,
+      'avgTime': double.parse((avgTime as num).toStringAsFixed(1)),
+      'totalCalories': totalWorkoutMinutes == 0
+          ? (profile['totalCalories'] ?? 0)
+          : totalWorkoutMinutes * 7,
+      'proteinPercentage': profile['proteinPercentage'] ?? 12,
+      'heartRate': heartRate,
+    };
+
+    _progressSummaryCache = summaryData;
+    _progressCacheTime = DateTime.now();
+    return _ok(summaryData);
   }
 
   Future<ApiResponse> logWeight(double weight, String date) async {
@@ -768,23 +929,104 @@ class ApiService {
       'createdAt': FieldValue.serverTimestamp(),
     });
     await updateProfile({'weight': weight});
+    clearProgressCache();
     return _ok({'weight': weight, 'date': date}, statusCode: 201);
   }
 
-  Future<ApiResponse> getWeightHistory() async {
-    return _ok(await _weightHistoryData());
+  /// Records the weight entered during the first morning nutrition check-in.
+  /// The first valid morning value becomes the immutable comparison baseline;
+  /// later values are compared against it and the user's current weight is
+  /// updated for the rest of the app.
+  Future<ApiResponse> recordMorningWeight(double weight) async {
+    if (!weight.isFinite || weight <= 0) {
+      return _message('Enter a valid weight.', statusCode: 400);
+    }
+
+    final profile = await _ensureProfile();
+    final existingBaseline = (profile['firstDayWeight'] as num?)?.toDouble() ??
+        (profile['startWeight'] as num?)?.toDouble();
+    final baseline = existingBaseline != null && existingBaseline > 0
+        ? existingBaseline
+        : weight;
+    final now = DateTime.now();
+
+    await _userRef.set({
+      'weight': weight,
+      'currentWeight': weight,
+      'firstDayWeight': baseline,
+      'startWeight': baseline,
+      'lastMorningWeight': weight,
+      'lastMorningWeightAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+    await _userRef.collection('weightLogs').add({
+      'weight': weight,
+      'source': 'morning_check_in',
+      'date': now.toIso8601String(),
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+
+    final lost = (baseline - weight).clamp(0.0, double.infinity).toDouble();
+    final percentage = baseline > 0 ? lost / baseline * 100 : 0.0;
+    return _ok({
+      'currentWeight': weight,
+      'firstDayWeight': baseline,
+      'weightLost': lost,
+      'percentDecrease': percentage,
+      'isBaseline': existingBaseline == null || existingBaseline <= 0,
+    }, statusCode: 201);
   }
 
-  Future<ApiResponse> getPersonalBests() async {
+  Future<ApiResponse> getWeightHistory({bool forceRefresh = false}) async {
+    final now = DateTime.now();
+    if (!forceRefresh &&
+        _weightHistoryCache != null &&
+        _progressCacheTime != null &&
+        now.difference(_progressCacheTime!).inMinutes < 5) {
+      return _ok(_weightHistoryCache!);
+    }
+    final data = await _weightHistoryData();
+    _weightHistoryCache = data;
+    return _ok(data);
+  }
+
+  Future<ApiResponse> getPersonalBests({bool forceRefresh = false}) async {
+    final now = DateTime.now();
+    if (!forceRefresh &&
+        _personalBestsCache != null &&
+        _progressCacheTime != null &&
+        now.difference(_progressCacheTime!).inMinutes < 5) {
+      return _ok(_personalBestsCache!);
+    }
     final logsSnapshot = await _userRef.collection('exerciseLogs').get();
     final bestByExercise = <String, Map<String, dynamic>>{};
-    for (final doc in logsSnapshot.docs) {
-      final data = doc.data();
+    final firstByExercise = <String, Map<String, dynamic>>{};
+    final latestByExercise = <String, Map<String, dynamic>>{};
+
+    // Sort by training week (then timestamp) so the first entry is the true
+    // first exercise baseline, even if server timestamps arrive out of order.
+    final allLogs = logsSnapshot.docs.map((d) => d.data()).toList()
+      ..sort(_compareExerciseLogs);
+
+    for (final data in workingSetHistory(allLogs)) {
       final exerciseName = data['exerciseName']?.toString();
       if (exerciseName == null || exerciseName.isEmpty) continue;
       final weight = (data['weight'] as num?)?.toDouble() ?? 0.0;
       final reps = (data['reps'] as num?)?.toInt() ?? 0;
+      if (performanceMetric(reps, weight) == null) continue;
       final loggedAt = _dateFrom(data['loggedAt']) ?? DateTime.now();
+
+      // Track the first ever log
+      if (!firstByExercise.containsKey(exerciseName)) {
+        firstByExercise[exerciseName] = {
+          'weight': weight,
+          'reps': reps,
+        };
+      }
+      latestByExercise[exerciseName] = {
+        'weight': weight,
+        'reps': reps,
+      };
 
       final current = bestByExercise[exerciseName];
       bool isBetter = false;
@@ -795,13 +1037,7 @@ class ApiService {
         final currentWeight = (current['rawWeight'] as num?)?.toDouble() ?? 0.0;
         final currentReps = (current['rawReps'] as num?)?.toInt() ?? 0;
 
-        if (weight > currentWeight) {
-          isBetter = true;
-        } else if (weight == currentWeight) {
-          if (reps > currentReps) {
-            isBetter = true;
-          }
-        }
+        isBetter = beatsPerformance(reps, weight, currentReps, currentWeight);
       }
 
       if (isBetter) {
@@ -812,7 +1048,8 @@ class ApiService {
               : weight.toStringAsFixed(1);
           displayValue = "$weightStr kg";
         } else {
-          displayValue = "$reps reps";
+          displayValue =
+              "$reps ${exerciseName.toLowerCase().contains('plank') ? 'seconds' : 'reps'}";
         }
 
         bestByExercise[exerciseName] = {
@@ -826,7 +1063,27 @@ class ApiService {
       }
     }
 
-    final bests = bestByExercise.values.toList();
+    // Merge first entry data for increase % calculation
+    final bests = bestByExercise.entries.map((e) {
+      final first = firstByExercise[e.key];
+      final latest = latestByExercise[e.key];
+      return {
+        ...e.value,
+        'firstWeight': first?['weight'] ?? 0.0,
+        'firstReps': first?['reps'] ?? 0,
+        'latestWeight': latest?['weight'] ?? e.value['rawWeight'],
+        'latestReps': latest?['reps'] ?? e.value['rawReps'],
+        // Strength increase is first valid set 2 -> latest set 2. The
+        // personal-best record remains available in rawWeight/rawReps.
+        'increasePercent': performanceIncrease(
+            latest?['reps'] as num? ?? e.value['rawReps'] as num,
+            latest?['weight'] as num? ?? e.value['rawWeight'] as num,
+            first?['reps'] as num? ?? 0,
+            first?['weight'] as num? ?? 0),
+      };
+    }).toList();
+
+    _personalBestsCache = bests;
     return _ok(bests);
   }
 
@@ -900,7 +1157,8 @@ class ApiService {
     final isVerified =
         (profile['verificationStatus'] as String?)?.toLowerCase().trim() ==
             'verified';
-    final isSubscribed = isVerified;
+    await EntitlementService().refreshStatus();
+    final isSubscribed = EntitlementService().hasProAccess;
     final priceId = profile['selectedPriceId'] as String?;
     return _ok({
       'status': isSubscribed ? 'active' : 'inactive',
@@ -912,13 +1170,10 @@ class ApiService {
   }
 
   Future<ApiResponse> checkout(String priceId) async {
-    await _userRef.set({
-      'subscriptionStatus': 'active',
-      'selectedPriceId': priceId,
-      'paymentProcessed': true, // only set via real payment sheet
-      'updatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
-    return _ok({'status': 'active', 'priceId': priceId});
+    return _message(
+      'Subscriptions are not available until store billing is configured.',
+      statusCode: 503,
+    );
   }
 
   Future<ApiResponse> getPortalSession() async {
@@ -947,6 +1202,19 @@ class ApiService {
       'cycle': 1,
       'completedWorkouts': <String>[],
     };
+  }
+
+  /// Current workout week used by features that share the four-week free
+  /// access window, such as Nutrition Meal Ideas.
+  Future<int> getCurrentWorkoutWeek() async {
+    String level = 'beginner';
+    try {
+      final profile = await _userRef.get();
+      level = profile.data()?['strengthLevel'] as String? ?? 'beginner';
+    } catch (_) {}
+    final progress = await _programProgress(level: level);
+    final currentWeek = (progress['currentWeek'] as num?)?.toInt() ?? 1;
+    return currentWeek.clamp(1, 8).toInt();
   }
 
   Future<List<Map<String, dynamic>>> _weightHistoryData() async {
@@ -1028,6 +1296,7 @@ class ApiService {
       final date = DateTime.now().subtract(Duration(days: 5 - index));
       double volume = 0;
       for (final item in logs) {
+        if ((item['setNumber'] as num?)?.toInt() != 2) continue;
         final loggedAt = _dateFrom(item['loggedAt']);
         if (loggedAt == null ||
             loggedAt.year != date.year ||
@@ -1240,18 +1509,75 @@ class ApiService {
     }
   }
 
-  Future<ApiResponse> getTransformationPhotos() async {
+  Future<ApiResponse> getTransformationPhotos(
+      {bool forceRefresh = false}) async {
+    final now = DateTime.now();
+    if (!forceRefresh &&
+        _transformationPhotosCache != null &&
+        _progressCacheTime != null &&
+        now.difference(_progressCacheTime!).inMinutes < 5) {
+      return _ok(_transformationPhotosCache!);
+    }
     try {
       final snap = await _userRef.get();
       final data = snap.data() ?? {};
-      return _ok({
+      final res = {
         'beforePhotoUrl': data['beforePhotoUrl'],
         'afterPhotoUrl': data['afterPhotoUrl'],
         'beforePhotoUploadedAt': data['beforePhotoUploadedAt'],
         'afterPhotoUploadedAt': data['afterPhotoUploadedAt'],
-      });
+      };
+      _transformationPhotosCache = res;
+      return _ok(res);
     } catch (e) {
       return _message('Error fetching photos: $e', statusCode: 500);
+    }
+  }
+
+  Future<ApiResponse> submitCompetitionEntry({
+    required String beforePhotoUrl,
+    required String afterPhotoUrl,
+    required double strengthIncreasePercent,
+    required double volumeIncreasePercent,
+    required double weightLost,
+    required String gender,
+  }) async {
+    try {
+      final user = _currentUser;
+      final profile = await _ensureProfile();
+      final userName =
+          profile['name'] ?? profile['fullName'] ?? 'Best-U Challenger';
+
+      final entryData = {
+        'userId': user.uid,
+        'userName': userName,
+        'userEmail': user.email ?? '',
+        'gender': gender,
+        'beforePhotoUrl': beforePhotoUrl,
+        'afterPhotoUrl': afterPhotoUrl,
+        'strengthIncreasePercent': strengthIncreasePercent,
+        'volumeIncreasePercent': volumeIncreasePercent,
+        'weightLost': weightLost,
+        'status': 'pending_approval',
+        'submittedAt': FieldValue.serverTimestamp(),
+        'targetFacebookPage': 'https://www.facebook.com/bestuinfo',
+      };
+
+      await _db
+          .collection('competitionEntries')
+          .doc(user.uid)
+          .set(entryData, SetOptions(merge: true));
+      await _userRef.set({
+        'competitionEntrySubmitted': true,
+        'competitionStatus': 'pending_approval',
+        'competitionSubmittedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      return _message(
+          '8-Week Challenge results submitted for Facebook review! 🏆');
+    } catch (e) {
+      return _message('Failed to submit competition entry: $e',
+          statusCode: 500);
     }
   }
 
@@ -1310,6 +1636,55 @@ class ApiService {
     } catch (e) {
       return _message('Error fetching verification status: $e',
           statusCode: 500);
+    }
+  }
+
+  Future<void> deleteUserAccountAndData() async {
+    final user = _auth.currentUser;
+    if (user == null) throw Exception('No user found to delete.');
+
+    final userRef = _db.collection('users').doc(user.uid);
+
+    // List of standard subcollections to delete
+    final subcollections = [
+      'progress',
+      'workoutCompletions',
+      'weightLogs',
+      'exerciseLogs',
+      'strengthLevels',
+      'notifications',
+      'verificationRequest'
+    ];
+
+    try {
+      // 1. Delete all documents in known subcollections
+      for (final collectionName in subcollections) {
+        final snapshot = await userRef.collection(collectionName).get();
+        for (final doc in snapshot.docs) {
+          await doc.reference.delete();
+        }
+      }
+
+      // 1.5 Delete nutrition collections
+      final nutritionMetaRef = userRef.collection('nutrition').doc('meta');
+      for (final sub in ['sessions', 'meals']) {
+        final snapshot = await nutritionMetaRef.collection(sub).get();
+        for (final doc in snapshot.docs) {
+          await doc.reference.delete();
+        }
+      }
+      await nutritionMetaRef.delete();
+
+      // 2. Delete the user document itself
+      await userRef.delete();
+
+      // 3. Delete from Firebase Auth
+      await user.delete();
+    } catch (e) {
+      if (e is FirebaseAuthException) {
+        rethrow;
+      }
+      throw Exception('Failed to delete account data: $e');
     }
   }
 }

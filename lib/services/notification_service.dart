@@ -1,5 +1,8 @@
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:best_u/services/api_service.dart';
+import 'package:flutter/foundation.dart';
 
 /// Singleton notification service for Best-U app.
 /// Handles 4 notification types: Welcome, Fasting Completion,
@@ -12,6 +15,28 @@ class NotificationService {
       FlutterLocalNotificationsPlugin();
 
   bool _initialized = false;
+  FlutterLocalNotificationsPlugin get plugin => _plugin;
+  final ValueNotifier<String?> nutritionPayload = ValueNotifier(null);
+
+  void _handleResponse(NotificationResponse response) {
+    if (response.payload?.startsWith('nutrition') == true) {
+      nutritionPayload.value = response.payload;
+    }
+  }
+
+  Future<bool> remindersEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(
+            'notifications_${FirebaseAuth.instance.currentUser?.uid}') ??
+        true;
+  }
+
+  Future<void> setRemindersEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(
+        'notifications_${FirebaseAuth.instance.currentUser?.uid}', enabled);
+    if (!enabled) await _plugin.cancelAll();
+  }
 
   // ── Android channel ────────────────────────────────────────────────────────
   static const AndroidNotificationChannel _channel = AndroidNotificationChannel(
@@ -34,7 +59,8 @@ class NotificationService {
     if (_initialized) return;
 
     // Android settings — use the transparent notification icon
-    const androidInit = AndroidInitializationSettings('@drawable/ic_notification');
+    const androidInit =
+        AndroidInitializationSettings('@drawable/ic_notification');
 
     // iOS settings — request all permissions at init time
     const iosInit = DarwinInitializationSettings(
@@ -48,17 +74,34 @@ class NotificationService {
       iOS: iosInit,
     );
 
-    await _plugin.initialize(initSettings);
+    await _plugin.initialize(initSettings,
+        onDidReceiveNotificationResponse: _handleResponse);
+    final launch = await _plugin.getNotificationAppLaunchDetails();
+    if (launch?.didNotificationLaunchApp == true &&
+        launch?.notificationResponse != null) {
+      _handleResponse(launch!.notificationResponse!);
+    }
 
     final androidImplementation = _plugin.resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin>();
-    
+
     // Create the Android notification channel
     await androidImplementation?.createNotificationChannel(_channel);
 
     // Request permissions for Android 13+
     await androidImplementation?.requestNotificationsPermission();
 
+    // Remove legacy notifications that asserted achievement from a clock alone.
+    // Completion is now confirmed against the persisted session's actual end.
+    const legacyCompletionTitles = {
+      'Fasting complete 🎉', 'Beginner Fast Complete! 🏆',
+      'Intermediate Fast Complete! 🏆', 'Elite Fast Complete! 🏆',
+    };
+    for (final pending in await _plugin.pendingNotificationRequests()) {
+      if (legacyCompletionTitles.contains(pending.title)) {
+        await _plugin.cancel(pending.id);
+      }
+    }
     _initialized = true;
   }
 
@@ -84,9 +127,8 @@ class NotificationService {
     String targetTime = '12 PM',
     String? nextLevel,
   }) async {
-    final nextLevelMsg = nextLevel != null
-        ? ' You\'ve unlocked $nextLevel level!'
-        : '';
+    final nextLevelMsg =
+        nextLevel != null ? ' You\'ve unlocked $nextLevel level!' : '';
     await _show(
       id: _idFastingComplete,
       title: '$levelName Fast Completed! 🏆',

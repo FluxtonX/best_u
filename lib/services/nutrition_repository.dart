@@ -1,3 +1,5 @@
+import 'package:flutter/services.dart';
+import 'nutrition_day.dart';
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -9,6 +11,7 @@ import 'package:timezone/timezone.dart' as tz;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/fasting_session.dart';
+import 'notification_service.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // NOTIFICATION IDs
@@ -25,16 +28,28 @@ class NutritionRepository {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
   final FirebaseAuth _auth = FirebaseAuth.instance;
   final FlutterLocalNotificationsPlugin _notifications =
-      FlutterLocalNotificationsPlugin();
+      NotificationService.instance.plugin;
 
-  static const _kActiveSessionKey = 'nutrition_active_session_id';
+  String get _kActiveSessionKey => 'nutrition_active_session_id_$_uid';
 
   StreamController<FastingSession?>? _sessionCtrl;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _sessionListener;
+  Future<void> _scheduleQueue = Future.value();
+  bool _disposed = false;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _metaListener;
 
   NutritionRepository() {
     _sessionCtrl = StreamController.broadcast();
-    _initNotifications();
     _restoreActiveSession();
+    if (_auth.currentUser != null) {
+      _metaListener = _metaRef.snapshots().listen((snapshot) {
+        if (_disposed) return;
+        final level = (snapshot.data()?['level'] as num?)?.toInt() ?? 0;
+        scheduleDailyCheckIns(level).catchError((Object error) {
+          debugPrint('Could not refresh check-in times: $error');
+        });
+      });
+    }
   }
 
   // ── Auth ───────────────────────────────────────────────────────────────────
@@ -67,19 +82,49 @@ class NutritionRepository {
 
   Future<void> _initNotifications() async {
     tz.initializeTimeZones();
-    const android = AndroidInitializationSettings('@mipmap/ic_launcher');
-    const ios = DarwinInitializationSettings(
-      requestAlertPermission: true,
-      requestBadgePermission: true,
-      requestSoundPermission: true,
-    );
-    await _notifications.initialize(
-      const InitializationSettings(android: android, iOS: ios),
-    );
+    String? zone;
+    try {
+      zone = await const MethodChannel('best_u/timezone')
+          .invokeMethod<String>('getTimezone');
+    } on MissingPluginException catch (error) {
+      // Older installs and add-to-app engines may not have the host method
+      // channel yet. Keep fasting usable and use the device's current offset.
+      debugPrint('Timezone channel unavailable; using device offset: $error');
+    } on PlatformException catch (error) {
+      debugPrint('Could not read device timezone; using device offset: $error');
+    }
+    try {
+      if (zone != null) {
+        tz.setLocalLocation(tz.getLocation(zone));
+      } else {
+        _setFixedDeviceTimezone();
+      }
+    } on ArgumentError catch (error) {
+      debugPrint('Unknown timezone "$zone"; using device offset: $error');
+      _setFixedDeviceTimezone();
+    }
+    await NotificationService.instance.initialize();
+  }
+
+  void _setFixedDeviceTimezone() {
+    final offset = DateTime.now().timeZoneOffset.inMilliseconds;
+    final abbreviation = DateTime.now().timeZoneName;
+    tz.setLocalLocation(tz.Location(
+      'device-current-offset',
+      const [0],
+      const [0],
+      [tz.TimeZone(offset, isDst: false, abbreviation: abbreviation)],
+    ));
   }
 
   /// Returns a stable base notification-ID for a session (fits in int32).
-  int _baseId(String sessionId) => sessionId.hashCode.abs() % 0xFFFFF;
+  int _baseId(String sessionId) {
+    var hash = 2166136261;
+    for (final unit in sessionId.codeUnits) {
+      hash = ((hash ^ unit) * 16777619) & 0x7fffffff;
+    }
+    return 1000 + (hash % 60000000) * 24;
+  }
 
   NotificationDetails get _notifDetails {
     const android = AndroidNotificationDetails(
@@ -88,48 +133,33 @@ class NutritionRepository {
       channelDescription: 'Notifications for fasting milestones and reminders',
       importance: Importance.max,
       priority: Priority.high,
+      sound: RawResourceAndroidNotificationSound('beep'),
+      playSound: true,
     );
-    const ios = DarwinNotificationDetails();
+    const ios = DarwinNotificationDetails(
+      sound: 'beep.mp3',
+      presentSound: true,
+    );
     return const NotificationDetails(android: android, iOS: ios);
   }
 
-  Future<void> _safeZonedSchedule(
-    int id,
-    String title,
-    String body,
-    tz.TZDateTime scheduledDate,
-    NotificationDetails notificationDetails,
-  ) async {
-    try {
-      await _notifications.zonedSchedule(
-        id,
-        title,
-        body,
-        scheduledDate,
-        notificationDetails,
-        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-        uiLocalNotificationDateInterpretation:
-            UILocalNotificationDateInterpretation.absoluteTime,
-      );
-    } catch (e) {
-      debugPrint(
-          'Exact alarm scheduling failed: $e. Falling back to inexact alarm.');
-      try {
-        await _notifications.zonedSchedule(
-          id,
-          title,
-          body,
-          scheduledDate,
-          notificationDetails,
-          androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-          uiLocalNotificationDateInterpretation:
-              UILocalNotificationDateInterpretation.absoluteTime,
-        );
-      } catch (innerErr) {
-        debugPrint(
-            'Fallback inexact notification scheduling also failed: $innerErr');
-      }
-    }
+  Future<void> _safeZonedSchedule(int id, String title, String body,
+      tz.TZDateTime scheduledDate, NotificationDetails notificationDetails,
+      {String? payload, DateTimeComponents? repeat}) async {
+    await _initNotifications();
+    if (!await NotificationService.instance.remindersEnabled()) return;
+    await _notifications.zonedSchedule(
+      id,
+      title,
+      body,
+      scheduledDate,
+      notificationDetails,
+      payload: payload,
+      matchDateTimeComponents: repeat,
+      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      uiLocalNotificationDateInterpretation:
+          UILocalNotificationDateInterpretation.absoluteTime,
+    );
   }
 
   /// Schedule the four milestone notifications for a session.
@@ -164,8 +194,8 @@ class NutritionRepository {
       (
         '100',
         0,
-        'Fasting complete 🎉',
-        'You\'ve completed your fast — time to eat your first meal!'
+        'Fasting target reached',
+        'Open Nutrition Coach to confirm whether you completed your fast.'
       ),
     ];
 
@@ -184,76 +214,74 @@ class NutritionRepository {
     }
   }
 
-  /// Schedule hunger-check reminders for Beginner (8am, 11am, 2pm, 3pm, 5pm)
-  /// as well as Intermediate (16h) / Elite (20h).
-  Future<void> _scheduleHungerCheckReminders(
-    String sessionId,
-    DateTime startedAt,
-    DateTime endsAt,
-    int level,
-  ) async {
-    final base = _baseId(sessionId);
-    final now = DateTime.now();
+  String dayKey(DateTime date) => nutritionDayKey(date);
 
-    List<(int, int, String, String)> checkTimes;
-    if (level == 0) {
-      // Beginner level (End fast time: 12 PM)
-      checkTimes = [
-        (8, 0, 'Morning Check-in ⏰', 'Have you eaten yet? Your goal is 12 PM!'),
-        (10, 30, 'Mid-Morning Check ☕', 'Have you eaten yet? Almost to 12 PM!'),
-        (
-          12,
-          0,
-          'Beginner Fast Complete! 🏆',
-          '12 PM reached! Time for your Protein and Fat meal.'
-        ),
-      ];
-    } else if (level == 1) {
-      // Intermediate level (End fast time: 2 PM)
-      checkTimes = [
-        (8, 0, 'Morning Check-in ⏰', 'Have you eaten yet? Your goal is 2 PM!'),
-        (
-          11,
-          0,
-          'Mid-Morning Check ☕',
-          'Have you eaten yet? Keep going until 2 PM!'
-        ),
-        (
-          14,
-          0,
-          'Intermediate Fast Complete! 🏆',
-          '2 PM reached! Time for your Protein and Fat meal.'
-        ),
-      ];
-    } else {
-      // Elite level (End fast time: 4 PM)
-      checkTimes = [
-        (8, 0, 'Morning Check-in ⏰', 'Have you eaten yet? Your goal is 4 PM!'),
-        (11, 0, 'Mid-Morning Check ☕', 'Have you eaten yet?'),
-        (14, 0, 'Afternoon Check 🕒', 'Have you eaten yet? Push to 4 PM!'),
-        (
-          16,
-          0,
-          'Elite Fast Complete! 🏆',
-          '4 PM reached! Time for your Protein and Fat meal.'
-        ),
-      ];
+  Future<Map<String, dynamic>> todayAnswers() async =>
+      (await _metaRef
+              .collection('dailyCheckIns')
+              .doc(dayKey(DateTime.now()))
+              .get())
+          .data() ??
+      {};
+
+  Future<void> saveCheckIn(int step, bool eaten) async {
+    await _metaRef.collection('dailyCheckIns').doc(dayKey(DateTime.now())).set({
+      'date': dayKey(DateTime.now()),
+      'answers': {
+        '$step': {'eaten': eaten, 'answeredAt': Timestamp.now()}
+      },
+    }, SetOptions(merge: true));
+  }
+
+  /// Rolling local-calendar schedules avoid UTC recurring-time drift. Refresh
+  /// on launch/resume, level changes and settings changes. iOS has a 64 limit.
+  Future<void> scheduleDailyCheckIns(int level) {
+    final next = _scheduleQueue.then((_) => _scheduleDailyCheckIns(level));
+    _scheduleQueue = next.catchError((Object error) {
+      debugPrint('Check-in scheduling failed: $error');
+    });
+    return next;
+  }
+
+  Future<void> _scheduleDailyCheckIns(int level) async {
+    for (var id = 100; id < 132; id++) {
+      await _notifications.cancel(id);
     }
-
-    int idx = 4;
-    for (final (hour, minute, title, body) in checkTimes) {
-      var scheduled = DateTime(now.year, now.month, now.day, hour, minute);
-      if (scheduled.isBefore(now)) {
-        scheduled = scheduled.add(const Duration(days: 1));
-      }
+    final profile = (await _profileRef.get()).data();
+    if (profile?['notificationsEnabled'] == false ||
+        !await NotificationService.instance.remindersEnabled()) {
+      return;
+    }
+    final meta = (await _metaRef.get()).data() ?? {};
+    final configured = meta['checkInMinutes'];
+    final minutes = configured is List
+        ? configured
+            .whereType<int>()
+            .where((m) => m >= 0 && m < 1440)
+            .toSet()
+            .take(4)
+            .toList()
+        : (level == 0
+            ? [480, 630, 720]
+            : level == 1
+                ? [480, 660, 840]
+                : [480, 660, 840, 960]);
+    await _initNotifications();
+    final answers = (await todayAnswers())['answers'];
+    final times = minutes.toSet().take(4).toList();
+    for (var step = 0; step < times.length; step++) {
+      final when = tz.TZDateTime.from(
+          nextNutritionCheckIn(DateTime.now(), times[step],
+              answeredToday: answers is Map && answers.containsKey('$step')),
+          tz.local);
       await _safeZonedSchedule(
-        base + idx,
-        title,
-        body,
-        tz.TZDateTime.from(scheduled, tz.local),
-        _notifDetails,
-      );
-      idx++;
+          100 + step,
+          'Nutrition Coach 🥗',
+          'Have you eaten yet? Tap to update your meal check-in.',
+          when,
+          _notifDetails,
+          payload: 'nutrition-daily:$_uid:$step',
+          repeat: DateTimeComponents.time);
     }
   }
 
@@ -278,8 +306,9 @@ class NutritionRepository {
         if (doc.exists) {
           final session = FastingSession.fromDoc(doc);
           _sessionCtrl?.add(session);
+          if (_disposed) return;
           // Live listener for remote changes
-          _sessionsRef.doc(id).snapshots().listen((snap) {
+          _sessionListener = _sessionsRef.doc(id).snapshots().listen((snap) {
             _sessionCtrl?.add(FastingSession.fromDoc(snap));
           });
           return;
@@ -295,7 +324,9 @@ class NutritionRepository {
           final session = FastingSession.fromDoc(doc);
           await prefs.setString(_kActiveSessionKey, doc.id);
           _sessionCtrl?.add(session);
-          _sessionsRef.doc(doc.id).snapshots().listen((snap) {
+          if (_disposed) return;
+          _sessionListener =
+              _sessionsRef.doc(doc.id).snapshots().listen((snap) {
             _sessionCtrl?.add(FastingSession.fromDoc(snap));
           });
           return;
@@ -326,28 +357,19 @@ class NutritionRepository {
     final now = DateTime.now();
     final endsAt = now.add(duration);
 
-    final doc = await _sessionsRef.add({
-      'startedAt': Timestamp.fromDate(now),
-      'endsAt': Timestamp.fromDate(endsAt),
-      'status': 'active',
-      'level': level,
-      'dayComplete': false,
-      'mealLogged': false,
-      'yesNoResponse': null,
-      'remindersFired': <String>[],
-      'meta': meta ?? {},
-      'createdAt': FieldValue.serverTimestamp(),
-      'updatedAt': FieldValue.serverTimestamp(),
+    final doc = _sessionsRef.doc('day_${dayKey(now)}_level_$level');
+    final session = await _db.runTransaction((transaction) async {
+      final previous = FastingSession.fromDoc(await transaction.get(doc));
+      if (previous != null) return previous;
+      final created = FastingSession(
+          id: doc.id, startedAt: now, endsAt: endsAt, level: level, meta: meta);
+      transaction.set(doc, {
+        ...created.toJson(),
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp()
+      });
+      return created;
     });
-
-    final session = FastingSession(
-      id: doc.id,
-      startedAt: now,
-      endsAt: endsAt,
-      status: 'active',
-      level: level,
-      meta: meta,
-    );
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kActiveSessionKey, doc.id);
@@ -355,23 +377,27 @@ class NutritionRepository {
     // Persist level on meta doc and top-level user document
     await _metaRef.set({'level': level}, SetOptions(merge: true));
     await _profileRef.set({
-      'fastingStartTime': Timestamp.fromDate(now),
-      'fastingEndsAt': Timestamp.fromDate(endsAt),
+      'fastingStartTime': Timestamp.fromDate(session.startedAt),
+      'fastingEndsAt': Timestamp.fromDate(session.endsAt!),
       'selectedLevel': level,
-      'isFastingActive': true,
+      'isFastingActive': !session.hasEnded,
       'lastFastingSessionId': doc.id,
       'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
 
     // Push to stream and start live listener
+    await _sessionListener?.cancel();
     _sessionCtrl?.add(session);
-    _sessionsRef.doc(doc.id).snapshots().listen((snap) {
+    _sessionListener = _sessionsRef.doc(doc.id).snapshots().listen((snap) {
       _sessionCtrl?.add(FastingSession.fromDoc(snap));
     });
 
     // Schedule all milestone + hunger-check notifications
-    await _scheduleMilestoneNotifications(doc.id, now, endsAt);
-    await _scheduleHungerCheckReminders(doc.id, now, endsAt, level);
+    if (!session.hasEnded) {
+      await _scheduleMilestoneNotifications(
+          doc.id, session.startedAt, session.endsAt!);
+    }
+    await scheduleDailyCheckIns(level);
 
     return session;
   }
@@ -433,17 +459,38 @@ class NutritionRepository {
 
     // Re-schedule notifications from the shifted start
     await _scheduleMilestoneNotifications(sessionId, newStart, newEnds);
-    await _scheduleHungerCheckReminders(sessionId, newStart, newEnds, level);
+    await scheduleDailyCheckIns(level);
   }
 
-  Future<void> completeSession(String sessionId) async {
+  Future<FastingSession?> completeSession(String sessionId) async {
     final now = DateTime.now();
-    await _sessionsRef.doc(sessionId).set({
-      'status': 'completed',
-      'endedAt': Timestamp.fromDate(now),
-      'dayComplete': true,
-      'updatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
+    final snapshot = await _sessionsRef.doc(sessionId).get();
+    final session = FastingSession.fromDoc(snapshot);
+    if (session == null || session.hasEnded || session.status != 'active') {
+      return session;
+    }
+    final persisted =
+        await _db.runTransaction<FastingSession?>((transaction) async {
+      final ref = _sessionsRef.doc(sessionId);
+      final current = FastingSession.fromDoc(await transaction.get(ref));
+      if (current == null || current.hasEnded || current.status != 'active') {
+        return current;
+      }
+      final achieved = current.endsAt != null && !now.isBefore(current.endsAt!);
+      transaction.set(
+          ref,
+          {
+            'status': achieved ? 'completed' : 'stopped_early',
+            'endedAt': Timestamp.fromDate(now),
+            'dayComplete': achieved,
+            'updatedAt': FieldValue.serverTimestamp(),
+          },
+          SetOptions(merge: true));
+      return current.copyWith(
+          status: achieved ? 'completed' : 'stopped_early',
+          endedAt: now,
+          dayComplete: achieved);
+    });
 
     await _profileRef.set({
       'isFastingActive': false,
@@ -455,6 +502,7 @@ class NutritionRepository {
     if (current == sessionId) await prefs.remove(_kActiveSessionKey);
 
     await cancelAllSessionNotifications(sessionId);
+    return persisted;
   }
 
   /// Marks dayComplete=true without ending the session (milestone popup gating).
@@ -472,11 +520,12 @@ class NutritionRepository {
   Future<void> saveYesNoResponse(String sessionId, String response) async {
     await _sessionsRef.doc(sessionId).set({
       'yesNoResponse': response,
+      'checkInAnswers': {response: Timestamp.now()},
       'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
 
     if (response == 'yes') {
-      // User broke the fast early — mark as completed
+      // Ending a fast only succeeds if its target time was reached.
       await completeSession(sessionId);
     }
   }
@@ -565,6 +614,9 @@ class NutritionRepository {
       final snap = await _sessionsRef
           .where('startedAt',
               isGreaterThanOrEqualTo: Timestamp.fromDate(startOfDay))
+          .where('startedAt',
+              isLessThan: Timestamp.fromDate(
+                  DateTime(now.year, now.month, now.day + 1)))
           .get();
       return snap.docs
           .map((d) => FastingSession.fromDoc(d))
@@ -588,6 +640,15 @@ class NutritionRepository {
 
     // ── Completion stats ──────────────────────────────────────────────────
     double totalFastingHours = 0.0;
+    bool achievedGoal(Map<String, dynamic> data) {
+      final target = (data['endsAt'] as Timestamp?)?.toDate();
+      final ended = (data['endedAt'] as Timestamp?)?.toDate();
+      return data['status'] == 'completed' &&
+          target != null &&
+          ended != null &&
+          !ended.isBefore(target);
+    }
+
     int completed = 0;
     for (final s in sessions) {
       final started = (s['startedAt'] as Timestamp?)?.toDate();
@@ -596,7 +657,7 @@ class NutritionRepository {
       if (started != null && ended != null) {
         totalFastingHours += ended.difference(started).inMinutes / 60.0;
       }
-      if ((s['status'] ?? '') == 'completed') completed++;
+      if (achievedGoal(s)) completed++;
     }
     final completionPct = sessions.isEmpty
         ? 0.0
@@ -604,9 +665,7 @@ class NutritionRepository {
             ((completed / sessions.length) * 100.0).toStringAsFixed(1));
 
     // ── Streak ────────────────────────────────────────────────────────────
-    final completedSessions = sessions
-        .where((s) => s['status'] == 'completed')
-        .toList()
+    final completedSessions = sessions.where(achievedGoal).toList()
       ..sort((a, b) {
         final at = (a['startedAt'] as Timestamp?)?.toDate() ?? DateTime(2000);
         final bt = (b['startedAt'] as Timestamp?)?.toDate() ?? DateTime(2000);
@@ -660,7 +719,7 @@ class NutritionRepository {
     // ── Weekly consistency ────────────────────────────────────────────────
     final List<bool> weeklyConsistency = List.filled(7, false);
     for (final s in sessions) {
-      if (s['status'] != 'completed') continue;
+      if (!achievedGoal(s)) continue;
       final started = (s['startedAt'] as Timestamp?)?.toDate();
       if (started == null) continue;
       final daysAgo = now
@@ -729,6 +788,10 @@ class NutritionRepository {
   // ── Dispose ────────────────────────────────────────────────────────────────
 
   void dispose() {
+    _disposed = true;
+    _sessionListener?.cancel();
+    _metaListener?.cancel();
     _sessionCtrl?.close();
+    _sessionCtrl = null;
   }
 }

@@ -43,7 +43,8 @@ class StatCard extends StatelessWidget {
             const SizedBox(height: 16),
             Text(
               value,
-              style: TextStyle(fontFamily: 'Outfit', 
+              style: const TextStyle(
+                fontFamily: 'Outfit',
                 color: AppColors.white,
                 fontSize: 16,
                 fontWeight: FontWeight.w700,
@@ -52,7 +53,8 @@ class StatCard extends StatelessWidget {
             const SizedBox(height: 4),
             Text(
               title,
-              style: TextStyle(fontFamily: 'Outfit', 
+              style: TextStyle(
+                fontFamily: 'Outfit',
                 color: AppColors.white.withValues(alpha: 0.4),
                 fontSize: 12,
                 fontWeight: FontWeight.w400,

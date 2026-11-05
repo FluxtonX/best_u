@@ -19,45 +19,17 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   // ─── Plan definitions ─────────────────────────────────────────────────────
   final List<Map<String, dynamic>> _plans = [
     {
-      'title': 'Best-U Lose Weight',
-      'price': '9.99',
-      'period': 'month',
-      'priceId': 'price_lose_weight_monthly',
+      'title': 'Best-U Full Access',
+      'price': '10.00',
+      'period': 'week',
+      'priceId': 'price_best_u_weekly',
       'features': [
-        'Structured 8-week workout plan',
-        'Performance tracking for every exercise',
-        'Progress analytics and insights',
+        'Weeks 1–4 free for everyone',
+        'Full 8-week workout program',
+        'All nutrition tools and meal ideas',
+        'Performance tracking and analytics',
         'Exercise guidance and video demos',
         'Personal best celebrations',
-        'Nutrition & fasting guidelines',
-      ],
-    },
-    {
-      'title': 'Best-U Gain Strength',
-      'price': '9.99',
-      'period': 'month',
-      'priceId': 'price_gain_weight_monthly',
-      'features': [
-        'Mass building workout protocols',
-        'Strength progression tracking',
-        'Exercise form & technique guide',
-        'Hypertrophy nutrition protocols',
-        'Personal record analytics',
-        'Coach milestone tracking',
-      ],
-    },
-    {
-      'title': 'Best-U Combo',
-      'price': '14.99',
-      'period': 'month',
-      'priceId': 'price_combo_monthly',
-      'features': [
-        'Full access to all workout programs',
-        'Advanced body composition tracker',
-        'Custom meal ideas & macro plans',
-        'Video exercises & audio cues',
-        'Priority feature updates',
-        'Full transformation suite',
       ],
     },
   ];
@@ -85,7 +57,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             SizedBox(width: 10),
             Expanded(
               child: Text(
-                '💳 Paid subscriptions are coming soon! Students and gym members get 100% free access via verification.',
+                '💳 Weekly billing is being connected. Weeks 1–4 are free; students and COOLHAND users get free full access.',
                 style: TextStyle(
                   fontFamily: 'Outfit',
                   color: Colors.black,
@@ -154,12 +126,14 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             decoration: BoxDecoration(
               color: const Color(0xFF22C55E).withValues(alpha: 0.15),
               borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: const Color(0xFF22C55E).withValues(alpha: 0.4)),
+              border: Border.all(
+                  color: const Color(0xFF22C55E).withValues(alpha: 0.4)),
             ),
             child: const Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.check_circle_rounded, color: Color(0xFF22C55E), size: 16),
+                Icon(Icons.check_circle_rounded,
+                    color: Color(0xFF22C55E), size: 16),
                 SizedBox(width: 8),
                 Text(
                   'COMPLIMENTARY ACCESS ACTIVE',
@@ -182,7 +156,8 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             decoration: BoxDecoration(
               color: AppColors.primary.withValues(alpha: 0.15),
               shape: BoxShape.circle,
-              border: Border.all(color: AppColors.primary.withValues(alpha: 0.3), width: 2),
+              border: Border.all(
+                  color: AppColors.primary.withValues(alpha: 0.3), width: 2),
             ),
             child: const Icon(
               Icons.workspace_premium_rounded,
@@ -394,7 +369,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             itemCount: _plans.length,
             itemBuilder: (context, index) {
               final plan = _plans[index];
-              return _buildPlanCard(plan);
+              return _buildPlanCard(plan, entitlement);
             },
           ),
         ),
@@ -434,7 +409,8 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
               decoration: BoxDecoration(
                 color: AppColors.primary.withValues(alpha: 0.08),
                 borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: AppColors.primary.withValues(alpha: 0.3)),
+                border:
+                    Border.all(color: AppColors.primary.withValues(alpha: 0.3)),
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -478,11 +454,13 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
         decoration: BoxDecoration(
           color: const Color(0xFFF59E0B).withValues(alpha: 0.12),
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.3)),
+          border:
+              Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.3)),
         ),
         child: const Row(
           children: [
-            Icon(Icons.hourglass_top_rounded, color: Color(0xFFF59E0B), size: 20),
+            Icon(Icons.hourglass_top_rounded,
+                color: Color(0xFFF59E0B), size: 20),
             SizedBox(width: 12),
             Expanded(
               child: Text(
@@ -508,11 +486,13 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
         decoration: BoxDecoration(
           color: const Color(0xFFEF4444).withValues(alpha: 0.12),
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: const Color(0xFFEF4444).withValues(alpha: 0.3)),
+          border:
+              Border.all(color: const Color(0xFFEF4444).withValues(alpha: 0.3)),
         ),
         child: const Row(
           children: [
-            Icon(Icons.error_outline_rounded, color: Color(0xFFEF4444), size: 20),
+            Icon(Icons.error_outline_rounded,
+                color: Color(0xFFEF4444), size: 20),
             SizedBox(width: 12),
             Expanded(
               child: Text(
@@ -534,7 +514,8 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     return const SizedBox.shrink();
   }
 
-  Widget _buildPlanCard(Map<String, dynamic> plan) {
+  Widget _buildPlanCard(
+      Map<String, dynamic> plan, EntitlementService entitlement) {
     return SingleChildScrollView(
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -576,7 +557,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             ),
             const SizedBox(height: 4),
             Text(
-              '8 Week Transformation Program',
+              '8 Week Transformation Program • First 4 Weeks Free',
               style: TextStyle(
                 fontFamily: 'Outfit',
                 color: AppColors.primary.withValues(alpha: 0.8),
@@ -602,7 +583,8 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                     text: TextSpan(
                       children: [
                         TextSpan(
-                          text: '\$${plan['price']}',
+                          text:
+                              '\$${entitlement.hasWeeklyDiscount ? '5.00' : plan['price']}',
                           style: const TextStyle(
                             fontFamily: 'Outfit',
                             color: AppColors.primary,
@@ -624,7 +606,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Cancel anytime • No commitment',
+                    entitlement.hasWeeklyDiscount
+                        ? 'GOD offer applied • \$5/week'
+                        : 'Enter GOD for \$5/week • Cancel anytime',
                     style: TextStyle(
                       fontFamily: 'Outfit',
                       color: AppColors.primary.withValues(alpha: 0.4),
@@ -653,10 +637,12 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                     ),
                   ],
                 ),
-                child: const Center(
+                child: Center(
                   child: Text(
-                    'Select Plan (Coming Soon)',
-                    style: TextStyle(
+                    entitlement.hasWeeklyDiscount
+                        ? 'Select Plan • \$5/week'
+                        : 'Select Plan • \$10/week',
+                    style: const TextStyle(
                       fontFamily: 'Outfit',
                       color: Colors.black,
                       fontSize: 16,
@@ -667,6 +653,17 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
               ),
             ),
             const SizedBox(height: 24),
+
+            Text(
+              'Students are free after verification. Enter COOLHAND for free access.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontFamily: 'Outfit',
+                color: AppColors.white.withValues(alpha: 0.5),
+                fontSize: 12,
+              ),
+            ),
+            const SizedBox(height: 16),
 
             // Features List
             Container(

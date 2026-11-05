@@ -38,12 +38,13 @@ class _NutritionScreenBodyState extends State<_NutritionScreenBody>
   // ── ViewModel (single source of truth) ────────────────────────────────────
   late final NutritionViewModel _vm;
 
-  // tabs — Today | Analytics | Coach | Meal Ideas
+  // tabs — Today | Analytics | Meal Ideas
   int _selectedTab = 0;
-  final List<String> _tabs = ['Today', 'Analytics', 'Coach', 'Meal Ideas'];
+  final List<String> _tabs = ['Today', 'Analytics', 'Meal Ideas'];
 
   // Tab-switch shimmer
   bool _tabLoading = false;
+  int _currentWorkoutWeek = 1;
 
   late AnimationController _fadeCtrl;
   late Animation<double> _fadeAnim;
@@ -92,6 +93,16 @@ class _NutritionScreenBodyState extends State<_NutritionScreenBody>
         _fadeCtrl.forward();
       }
     });
+    _loadCurrentWorkoutWeek();
+  }
+
+  Future<void> _loadCurrentWorkoutWeek() async {
+    try {
+      final week = await ApiService().getCurrentWorkoutWeek();
+      if (mounted) setState(() => _currentWorkoutWeek = week);
+    } catch (_) {
+      // Week 1 is the safe fallback and is always free.
+    }
   }
 
   @override
@@ -188,13 +199,13 @@ class _NutritionScreenBodyState extends State<_NutritionScreenBody>
               onTap: () async {
                 if (_selectedTab == i) return;
 
-                // Coach (index 2) & Meal Ideas (index 3) require verified Pro access
+                // Meal Ideas follows the same four-week free window as the
+                // workout program; Pro is required from Week 5 onward.
                 if (i >= 2) {
                   final hasAccess = await ProAccessModal.checkAccess(
                     context,
-                    featureName: _tabs[i] == 'Meal Ideas'
-                        ? 'Meal Plans & Recipes'
-                        : 'AI Nutrition Coach',
+                    featureName: 'Meal Plans & Recipes',
+                    weekNumber: _currentWorkoutWeek,
                   );
                   if (!hasAccess || !mounted) return;
                 }
@@ -249,8 +260,6 @@ class _NutritionScreenBodyState extends State<_NutritionScreenBody>
       case 1:
         return _buildAnalyticsTab();
       case 2:
-        return _buildCoachTab();
-      case 3:
         return _buildMealIdeasTab();
       default:
         return _buildTodayTab();
@@ -272,15 +281,12 @@ class _NutritionScreenBodyState extends State<_NutritionScreenBody>
           const SizedBox(height: 18),
         ],
 
-        // ── SECTION: Free Book Banner ─────────────────────────────────
-        const BookDownloadButton(),
-        const SizedBox(height: 22),
-
         // ── SECTION: Track your fasting ───────────────────────────────
         AnimatedBuilder(
           animation: EntitlementService(),
           builder: (context, _) {
-            final isPro = EntitlementService().isVerified;
+            final isPro =
+                EntitlementService().hasProAccess || _currentWorkoutWeek <= 4;
             return Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -345,6 +351,10 @@ class _NutritionScreenBodyState extends State<_NutritionScreenBody>
           const SizedBox(height: 16),
           _buildMealLoggerCard(),
         ],
+
+        const SizedBox(height: 24),
+        // ── SECTION: Free Book Banner (kept at the bottom) ────────────
+        const BookDownloadButton(),
       ],
     );
   }
@@ -653,12 +663,7 @@ class _NutritionScreenBodyState extends State<_NutritionScreenBody>
           ),
           const SizedBox(height: 24),
           AppBounceAnimation(
-            onTap: () async {
-              final hasAccess = await ProAccessModal.checkAccess(
-                context,
-                featureName: 'Meal Logging',
-              );
-              if (!hasAccess || !mounted) return;
+            onTap: () {
               _vm.logMeal();
             },
             child: Container(
@@ -800,13 +805,7 @@ class _NutritionScreenBodyState extends State<_NutritionScreenBody>
 
           // ── Start Today / Day Complete button
           AppBounceAnimation(
-            onTap: () async {
-              final hasAccess = await ProAccessModal.checkAccess(
-                context,
-                featureName: 'Fasting Tracker',
-              );
-              if (!hasAccess || !mounted) return;
-
+            onTap: () {
               if (_vm.isTodayCompleted) {
                 AppSnackBar.show(
                   context,
@@ -983,12 +982,7 @@ class _NutritionScreenBodyState extends State<_NutritionScreenBody>
   Widget _levelPill(String title, String time, int index) {
     final sel = _vm.selectedLevel == index;
     return GestureDetector(
-      onTap: () async {
-        final hasAccess = await ProAccessModal.checkAccess(
-          context,
-          featureName: 'Fasting Tracker',
-        );
-        if (!hasAccess || !mounted) return;
+      onTap: () {
         _vm.setLevel(index);
       },
       child: AnimatedContainer(
@@ -1700,14 +1694,7 @@ class _NutritionScreenBodyState extends State<_NutritionScreenBody>
     required VoidCallback onTap,
   }) {
     return GestureDetector(
-      onTap: () async {
-        final hasAccess = await ProAccessModal.checkAccess(
-          context,
-          featureName: 'Fasting Tracker',
-        );
-        if (!hasAccess || !mounted) return;
-        onTap();
-      },
+      onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         decoration: BoxDecoration(
@@ -2582,147 +2569,6 @@ class _NutritionScreenBodyState extends State<_NutritionScreenBody>
   // ═══════════════════════════════════════════════════════════════════════════
   // COACH TAB
   // ═══════════════════════════════════════════════════════════════════════════
-  Widget _buildCoachTab() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const SizedBox(height: 10),
-
-        // top coach card
-        _card(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 48,
-                    height: 48,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1F1A17),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(Icons.person, color: AppColors.primary),
-                  ),
-                  const SizedBox(width: 12),
-                  const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'COACH · TODAY',
-                        style: TextStyle(
-                          fontFamily: 'Outfit',
-                          color: AppColors.primary,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      SizedBox(height: 6),
-                      Text(
-                        'Stay the course.',
-                        style: TextStyle(
-                          fontFamily: 'Outfit',
-                          color: AppColors.white,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                height: 120,
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFF2E2419), Color(0xFF1B120E)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Center(
-                  child: Container(
-                    width: 60,
-                    height: 60,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1F1A17),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(Icons.person,
-                        color: AppColors.primary, size: 34),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                _vm.coachMessage,
-                style: TextStyle(
-                  fontFamily: 'Outfit',
-                  color: AppColors.white.withValues(alpha: 0.65),
-                  fontSize: 13,
-                  height: 1.5,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF2A241E),
-                  borderRadius: BorderRadius.circular(10),
-                  border:
-                      Border.all(color: Colors.white.withValues(alpha: 0.03)),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.lightbulb, color: AppColors.primary),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        "Today's Tip\nPlan your first meal ahead of time — having it ready removes decision fatigue.",
-                        style: TextStyle(
-                          fontFamily: 'Outfit',
-                          color: AppColors.white.withValues(alpha: 0.7),
-                          fontSize: 13,
-                          height: 1.4,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              AppBounceAnimation(
-                onTap: () {},
-                child: Container(
-                  width: double.infinity,
-                  height: 52,
-                  decoration: BoxDecoration(
-                    color: AppColors.primary,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Center(
-                    child: Text(
-                      "Get Today's Plan",
-                      style: TextStyle(
-                        fontFamily: 'Outfit',
-                        color: Colors.black,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
 
   // ═══════════════════════════════════════════════════════════════════════════
   // LOADING SKELETON
@@ -3283,12 +3129,49 @@ class _NutritionScreenBodyState extends State<_NutritionScreenBody>
   }
 
   void _showMorningCheckDialog() {
+    final weightController = TextEditingController();
+    var weightStep = false;
+    var selectedEaten = false;
+    String? weightError;
+    Map<String, dynamic>? weightResult;
+
     showDialog(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.8),
       builder: (BuildContext dialogContext) {
         return StatefulBuilder(
           builder: (context, setDialogState) {
+            Future<void> submitAnswer(bool eaten) async {
+              if (weightResult != null) return;
+              if (!weightStep) {
+                setDialogState(() {
+                  selectedEaten = eaten;
+                  weightStep = true;
+                  weightError = null;
+                });
+                return;
+              }
+
+              final weight = double.tryParse(weightController.text.trim());
+              if (weight == null || !weight.isFinite || weight <= 0) {
+                setDialogState(() =>
+                    weightError = 'Enter your current weight to continue.');
+                return;
+              }
+
+              final result = await _vm.answerMorningCheck(
+                eaten: selectedEaten,
+                weight: weight,
+              );
+              if (!context.mounted) return;
+              if (result == null) {
+                setDialogState(() => weightError =
+                    'Could not save your weight. Please try again.');
+                return;
+              }
+              setDialogState(() => weightResult = result);
+            }
+
             return Dialog(
               backgroundColor: Colors.transparent,
               insetPadding: const EdgeInsets.symmetric(horizontal: 20),
@@ -3336,7 +3219,11 @@ class _NutritionScreenBodyState extends State<_NutritionScreenBody>
                     ),
                     const SizedBox(height: 14),
                     Text(
-                      'Goal today: Fast until ${_vm.fastGoalTimeText}\n\nHave you eaten yet?',
+                      weightResult != null
+                          ? _morningWeightMessage(weightResult!)
+                          : weightStep
+                              ? 'Thanks. What is your current weight?\n\nWe will compare this with your first-day weight so you can see your progress clearly.'
+                              : 'Goal today: Fast until ${_vm.fastGoalTimeText}\n\nHave you eaten yet?',
                       style: TextStyle(
                         fontFamily: 'Outfit',
                         color: AppColors.white.withValues(alpha: 0.9),
@@ -3345,65 +3232,108 @@ class _NutritionScreenBodyState extends State<_NutritionScreenBody>
                       ),
                     ),
                     const SizedBox(height: 20),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: GestureDetector(
-                            onTap: () {
-                              _vm.answerYes();
-                              Navigator.pop(dialogContext);
-                            },
-                            child: Container(
-                              height: 46,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.08),
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.15),
+                    if (weightStep && weightResult == null) ...[
+                      TextField(
+                        controller: weightController,
+                        autofocus: true,
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
+                        style: const TextStyle(
+                          fontFamily: 'Outfit',
+                          color: AppColors.white,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        decoration: InputDecoration(
+                          labelText: 'Current weight (kg)',
+                          hintText: 'e.g. 80.5',
+                          prefixIcon: const Icon(Icons.monitor_weight_outlined),
+                          errorText: weightError,
+                          filled: true,
+                          fillColor: Colors.white.withValues(alpha: 0.06),
+                          labelStyle: TextStyle(
+                              color: AppColors.white.withValues(alpha: 0.65)),
+                          hintStyle: TextStyle(
+                              color: AppColors.white.withValues(alpha: 0.3)),
+                          prefixIconColor: AppColors.primary,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.12)),
+                          ),
+                          focusedBorder: const OutlineInputBorder(
+                            borderRadius: BorderRadius.all(Radius.circular(12)),
+                            borderSide: BorderSide(
+                                color: AppColors.primary, width: 1.4),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      _morningDialogButton(
+                        label: 'SAVE WEIGHT',
+                        onTap: () => submitAnswer(selectedEaten),
+                        primary: true,
+                      ),
+                    ] else if (weightResult != null) ...[
+                      _morningDialogButton(
+                        label: 'DONE',
+                        onTap: () => Navigator.pop(dialogContext),
+                        primary: true,
+                      ),
+                    ] else
+                      Row(
+                        children: [
+                          Expanded(
+                            child: GestureDetector(
+                              onTap: () => submitAnswer(true),
+                              child: Container(
+                                height: 46,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.08),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.15),
+                                  ),
                                 ),
-                              ),
-                              child: Text(
-                                'YES',
-                                style: TextStyle(
-                                  fontFamily: 'Outfit',
-                                  color:
-                                      AppColors.white.withValues(alpha: 0.85),
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
+                                child: Text(
+                                  'YES',
+                                  style: TextStyle(
+                                    fontFamily: 'Outfit',
+                                    color:
+                                        AppColors.white.withValues(alpha: 0.85),
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: GestureDetector(
-                            onTap: () {
-                              _vm.answerNo();
-                              Navigator.pop(dialogContext);
-                            },
-                            child: Container(
-                              height: 46,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: AppColors.primary,
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: const Text(
-                                'NO ✓ (Fasting)',
-                                style: TextStyle(
-                                  fontFamily: 'Outfit',
-                                  color: Colors.black,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w800,
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: GestureDetector(
+                              onTap: () => submitAnswer(false),
+                              child: Container(
+                                height: 46,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: AppColors.primary,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: const Text(
+                                  'NO ✓ (Fasting)',
+                                  style: TextStyle(
+                                    fontFamily: 'Outfit',
+                                    color: Colors.black,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
+                        ],
+                      ),
                   ],
                 ),
               ),
@@ -3411,6 +3341,65 @@ class _NutritionScreenBodyState extends State<_NutritionScreenBody>
           },
         );
       },
+    ).whenComplete(weightController.dispose);
+  }
+
+  String _morningWeightMessage(Map<String, dynamic> result) {
+    final isBaseline = result['isBaseline'] == true;
+    final lost = (result['weightLost'] as num?)?.toDouble() ?? 0.0;
+    final percentage = (result['percentDecrease'] as num?)?.toDouble() ?? 0.0;
+    final baseline = (result['firstDayWeight'] as num?)?.toDouble() ?? 0.0;
+    final current = (result['currentWeight'] as num?)?.toDouble() ?? 0.0;
+
+    if (isBaseline) {
+      return 'Your first-day weight is recorded at ${_formatWeightValue(current)} kg.\n\nWe will use this as your baseline and track your progress from here.';
+    }
+    if (lost > 0) {
+      return 'Congratulations! You have lost ${_formatWeightValue(lost)} kg.\n\nThat is a ${percentage.round()}% decrease in weight. Well done!';
+    }
+    if (current == baseline) {
+      return 'You are at your first-day weight of ${_formatWeightValue(baseline)} kg.\n\nKeep going — every consistent day counts!';
+    }
+    final gained = current - baseline;
+    return 'Your current weight is ${_formatWeightValue(current)} kg, which is ${_formatWeightValue(gained)} kg above your first-day weight.\n\nKeep following the plan — we will keep tracking your progress.';
+  }
+
+  String _formatWeightValue(double value) {
+    return value == value.roundToDouble()
+        ? value.round().toString()
+        : value.toStringAsFixed(1);
+  }
+
+  Widget _morningDialogButton({
+    required String label,
+    required VoidCallback onTap,
+    required bool primary,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: double.infinity,
+        height: 46,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: primary
+              ? AppColors.primary
+              : Colors.white.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(12),
+          border: primary
+              ? null
+              : Border.all(color: Colors.white.withValues(alpha: 0.15)),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontFamily: 'Outfit',
+            color: primary ? Colors.black : AppColors.white,
+            fontSize: 13,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+      ),
     );
   }
 

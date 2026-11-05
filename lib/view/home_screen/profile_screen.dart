@@ -1,3 +1,8 @@
+import 'package:best_u/services/notification_service.dart';
+import 'package:best_u/services/nutrition_repository.dart';
+import 'package:best_u/services/promotion_service.dart';
+import 'package:best_u/constants/coach_contacts.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:best_u/constant/app_theme_color.dart';
@@ -6,6 +11,7 @@ import 'package:best_u/view/auth_screens/auth_services.dart';
 import 'package:best_u/view/home_screen/edit_profile_screen.dart';
 import 'package:best_u/view/home_screen/widgets/weight_update_modal.dart';
 import 'package:best_u/view/widgets/app_bounce_animation.dart';
+import 'package:best_u/view/widgets/pro_access_modal.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:best_u/services/entitlement_service.dart';
@@ -13,7 +19,7 @@ import 'package:best_u/view/registration_screen/subscription_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -284,7 +290,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   decoration: BoxDecoration(
                                     borderRadius: BorderRadius.circular(16),
                                     border: Border.all(
-                                      color: Colors.white.withValues(alpha: 0.1),
+                                      color:
+                                          Colors.white.withValues(alpha: 0.1),
                                       width: 1,
                                     ),
                                   ),
@@ -313,54 +320,61 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                     final user =
                                         FirebaseAuth.instance.currentUser;
                                     if (user != null) {
-                                      await FirebaseFirestore.instance
-                                          .collection('users')
-                                          .doc(user.uid)
-                                          .delete();
-                                      await user.delete();
+                                      await ApiService()
+                                          .deleteUserAccountAndData()
+                                          .timeout(const Duration(seconds: 15));
                                     }
-                                    if (!context.mounted) return;
-                                    Navigator.pop(
-                                        dialogContext); // Close dialog
-                                    _authService.logout();
-                                    Navigator.pushReplacementNamed(
-                                        context, '/login');
+                                    if (dialogContext.mounted) {
+                                      Navigator.pop(
+                                          dialogContext); // Close dialog
+                                    }
+
+                                    if (context.mounted) {
+                                      _authService.logout();
+                                      Navigator.pushReplacementNamed(
+                                          context, '/login');
+                                    }
                                   } on FirebaseAuthException catch (e) {
-                                    if (!context.mounted) return;
-                                    setState(() {
-                                      isDeleting = false;
-                                    });
-                                    Navigator.pop(dialogContext);
-                                    if (e.code == 'requires-recent-login') {
-                                      ScaffoldMessenger.of(context)
-                                          .showSnackBar(
-                                        const SnackBar(
-                                          content: Text(
-                                              'Please log out and log back in before deleting your account.'),
-                                          backgroundColor: Colors.redAccent,
-                                        ),
-                                      );
-                                    } else {
+                                    if (dialogContext.mounted) {
+                                      Navigator.pop(dialogContext);
+                                    }
+
+                                    if (context.mounted) {
+                                      if (e.code == 'requires-recent-login') {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          const SnackBar(
+                                            content: Text(
+                                                'Please log out and log back in before deleting your account.'),
+                                            backgroundColor: Colors.redAccent,
+                                          ),
+                                        );
+                                      } else {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content:
+                                                Text('Error: ${e.message}'),
+                                            backgroundColor: Colors.redAccent,
+                                          ),
+                                        );
+                                      }
+                                    }
+                                  } catch (e) {
+                                    if (dialogContext.mounted) {
+                                      Navigator.pop(dialogContext);
+                                    }
+
+                                    if (context.mounted) {
                                       ScaffoldMessenger.of(context)
                                           .showSnackBar(
                                         SnackBar(
-                                          content: Text('Error: ${e.message}'),
+                                          content:
+                                              Text('An error occurred: $e'),
                                           backgroundColor: Colors.redAccent,
                                         ),
                                       );
                                     }
-                                  } catch (e) {
-                                    if (!context.mounted) return;
-                                    setState(() {
-                                      isDeleting = false;
-                                    });
-                                    Navigator.pop(dialogContext);
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text('An error occurred: $e'),
-                                        backgroundColor: Colors.redAccent,
-                                      ),
-                                    );
                                   }
                                 },
                                 child: Container(
@@ -370,8 +384,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                     borderRadius: BorderRadius.circular(16),
                                     boxShadow: [
                                       BoxShadow(
-                                        color:
-                                            Colors.redAccent.withValues(alpha: 0.2),
+                                        color: Colors.redAccent
+                                            .withValues(alpha: 0.2),
                                         blurRadius: 10,
                                         offset: const Offset(0, 4),
                                       ),
@@ -609,8 +623,33 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     _buildSwitchCard(
                       icon: Icons.notifications_none_rounded,
                       title: 'Notifications',
-                      value: true,
-                      onChanged: (v) {},
+                      value: _profile?['notificationsEnabled'] != false,
+                      onChanged: (v) async {
+                        try {
+                          await NotificationService.instance
+                              .setRemindersEnabled(v);
+                          await ApiService()
+                              .updateProfile({'notificationsEnabled': v});
+                          final repo = NutritionRepository();
+                          try {
+                            await repo.scheduleDailyCheckIns(
+                                await repo.getSavedLevel());
+                          } finally {
+                            repo.dispose();
+                          }
+                          if (mounted) {
+                            setState(
+                                () => _profile?['notificationsEnabled'] = v);
+                          }
+                        } catch (_) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                    content:
+                                        Text('Could not update reminders.')));
+                          }
+                        }
+                      },
                     ),
                     _buildSwitchCard(
                       icon: Icons.volume_up_outlined,
@@ -623,6 +662,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     const SizedBox(height: 32),
                     // SUBSCRIPTION Section
                     _buildSectionLabel('SUBSCRIPTION & ACCESS'),
+                    _buildMenuCard(
+                      icon: Icons.support_agent_rounded,
+                      title: 'Contact Coach',
+                      subtitle: 'Personal coaching on WhatsApp or Messenger',
+                      onTap: _showCoachContactOptions,
+                    ),
+                    _buildMenuCard(
+                        icon: Icons.redeem,
+                        title: 'Redeem a keyword',
+                        onTap: _redeemPromotion),
                     AnimatedBuilder(
                       animation: EntitlementService(),
                       builder: (context, _) {
@@ -652,6 +701,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             );
                           },
                         );
+                      },
+                    ),
+
+                    const SizedBox(height: 32),
+                    // COMMUNITY Section
+                    _buildSectionLabel('COMMUNITY & SOCIAL'),
+                    _buildMenuCard(
+                      icon: Icons.public_rounded,
+                      title: 'Best-U Facebook Community',
+                      subtitle: 'facebook.com/bestuinfo',
+                      onTap: () async {
+                        final uri =
+                            Uri.parse('https://www.facebook.com/bestuinfo');
+                        if (await canLaunchUrl(uri)) {
+                          await launchUrl(uri,
+                              mode: LaunchMode.externalApplication);
+                        }
                       },
                     ),
 
@@ -761,6 +827,391 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
         ));
   }
+
+  Future<void> _redeemPromotion() async {
+    var isRedeeming = false;
+    var redeemedCode = '';
+    var inlineError = '';
+    var enteredCode = '';
+    var alreadyRedeemed = false;
+
+    final redeemed = await showDialog<bool>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.72),
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          Future<void> submit() async {
+            final code = enteredCode.trim().toLowerCase();
+            if (code.isEmpty || isRedeeming) return;
+            setDialogState(() {
+              isRedeeming = true;
+              inlineError = '';
+            });
+            try {
+              alreadyRedeemed = await PromotionService().redeem(code);
+              redeemedCode = code;
+              if (dialogContext.mounted) {
+                Navigator.pop(dialogContext, true);
+              }
+            } on FirebaseFunctionsException catch (error) {
+              final message = switch (error.code) {
+                'invalid-argument' =>
+                  'That keyword was not recognized. Check the spelling and try again.',
+                'failed-precondition' when code == 'church' =>
+                  'That offer is not available yet.',
+                'unauthenticated' => 'Please sign in to redeem a keyword.',
+                _ => 'We could not redeem that keyword. Please try again.',
+              };
+              if (dialogContext.mounted) {
+                setDialogState(() {
+                  inlineError = message;
+                  isRedeeming = false;
+                });
+              }
+            } catch (_) {
+              if (dialogContext.mounted) {
+                setDialogState(() {
+                  inlineError = 'Something went wrong. Please try again.';
+                  isRedeeming = false;
+                });
+              }
+            }
+          }
+
+          return Dialog(
+            backgroundColor: const Color(0xFF141414),
+            insetPadding: const EdgeInsets.symmetric(horizontal: 24),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(28),
+              side: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+            ),
+            child: SingleChildScrollView(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(24, 26, 24, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 58,
+                        height: 58,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: AppColors.primary.withValues(alpha: 0.14),
+                        ),
+                        child: const Icon(Icons.card_giftcard_rounded,
+                            color: AppColors.primary, size: 29),
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    const Center(
+                      child: Text(
+                        'Redeem a keyword',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontFamily: 'Outfit',
+                          fontSize: 23,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 7),
+                    Text(
+                      'Enter your offer code to unlock access to Best-U Pro.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.64),
+                        fontFamily: 'Outfit',
+                        fontSize: 14,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withValues(alpha: 0.09),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                            color: AppColors.primary.withValues(alpha: 0.24)),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(Icons.stars_rounded,
+                              color: AppColors.primary, size: 22),
+                          SizedBox(width: 11),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('GOD',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontFamily: 'Outfit',
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 1.1,
+                                    )),
+                                SizedBox(height: 2),
+                                Text('Get the full plan for \$5 per week',
+                                    style: TextStyle(
+                                      color: AppColors.primary,
+                                      fontFamily: 'Outfit',
+                                      fontSize: 12,
+                                    )),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 17),
+                    Text(
+                      'Use COOLHAND for free access, or GOD for the \$5 weekly offer.',
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.48),
+                        fontFamily: 'Outfit',
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      autofocus: true,
+                      enabled: !isRedeeming,
+                      textCapitalization: TextCapitalization.none,
+                      autocorrect: false,
+                      onChanged: (value) => setDialogState(() {
+                        enteredCode = value;
+                        inlineError = '';
+                      }),
+                      onSubmitted: (value) {
+                        enteredCode = value;
+                        submit();
+                      },
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontFamily: 'Outfit',
+                          fontSize: 16,
+                          letterSpacing: 0.5),
+                      decoration: InputDecoration(
+                        labelText: 'Keyword',
+                        hintText: 'Enter your keyword',
+                        prefixIcon: const Icon(Icons.key_rounded, size: 20),
+                        filled: true,
+                        fillColor: const Color(0xFF202020),
+                        labelStyle: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.62)),
+                        hintStyle: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.35)),
+                        prefixIconColor: AppColors.primary,
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.08)),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: const BorderSide(
+                              color: AppColors.primary, width: 1.4),
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 15),
+                      ),
+                    ),
+                    if (inlineError.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(inlineError,
+                          style: const TextStyle(
+                              color: Color(0xFFFF8A80),
+                              fontFamily: 'Outfit',
+                              fontSize: 12)),
+                    ],
+                    const SizedBox(height: 22),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextButton(
+                            onPressed: isRedeeming
+                                ? null
+                                : () => Navigator.pop(dialogContext, false),
+                            style: TextButton.styleFrom(
+                              foregroundColor:
+                                  Colors.white.withValues(alpha: 0.72),
+                              minimumSize: const Size.fromHeight(48),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14)),
+                            ),
+                            child: const Text('Cancel',
+                                style: TextStyle(fontFamily: 'Outfit')),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: enteredCode.trim().isEmpty || isRedeeming
+                                ? null
+                                : submit,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppColors.primary,
+                              foregroundColor: Colors.black,
+                              disabledBackgroundColor:
+                                  AppColors.primary.withValues(alpha: 0.35),
+                              minimumSize: const Size.fromHeight(48),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14)),
+                            ),
+                            child: isRedeeming
+                                ? const SizedBox(
+                                    width: 19,
+                                    height: 19,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2, color: Colors.black),
+                                  )
+                                : const Text('Redeem',
+                                    style: TextStyle(
+                                        fontFamily: 'Outfit',
+                                        fontWeight: FontWeight.w700)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    if (redeemed != true) return;
+    try {
+      await EntitlementService().refreshStatus();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(alreadyRedeemed
+              ? 'You have already redeemed this keyword. Your access is active.'
+              : redeemedCode == 'coolhand' || redeemedCode == 'godbless'
+                  ? 'Free lifetime Best-U Pro access unlocked!'
+                  : redeemedCode == 'god'
+                      ? 'GOD applied: your weekly price is now \$5.'
+                      : 'Keyword redeemed.'),
+        ));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(alreadyRedeemed
+              ? 'You have already redeemed this keyword. Access status could not refresh.'
+              : 'Keyword redeemed, but access status could not refresh.'),
+        ));
+      }
+    }
+  }
+
+  Future<void> _showCoachContactOptions() async {
+    final hasAccess = await ProAccessModal.checkAccess(
+      context,
+      featureName: 'Personal Coaching',
+    );
+    if (!hasAccess || !mounted) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF14171A),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 42,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: Colors.white24,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+              const Text(
+                'Contact Coach',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Choose where you want to message your coach.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white70),
+              ),
+              const SizedBox(height: 20),
+              _coachContactOption(
+                context: sheetContext,
+                icon: Icons.phone_rounded,
+                title: 'WhatsApp',
+                subtitle: coachWhatsAppUri == null
+                    ? 'Coach number not configured yet'
+                    : 'Open a private WhatsApp chat',
+                color: const Color(0xFF25D366),
+                uri: coachWhatsAppUri,
+              ),
+              const SizedBox(height: 10),
+              _coachContactOption(
+                context: sheetContext,
+                icon: Icons.chat_bubble_rounded,
+                title: 'Messenger',
+                subtitle: 'Message Best-U on Facebook Messenger',
+                color: const Color(0xFF168AFF),
+                uri: Uri.parse(coachMessengerUrl),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _coachContactOption({
+    required BuildContext context,
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required Color color,
+    required Uri? uri,
+  }) =>
+      ListTile(
+        enabled: uri != null,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        tileColor: const Color(0xFF202427),
+        leading: Icon(icon, color: color, size: 28),
+        title: Text(title, style: const TextStyle(color: Colors.white)),
+        subtitle: Text(subtitle, style: const TextStyle(color: Colors.white60)),
+        onTap: uri == null
+            ? null
+            : () async {
+                Navigator.pop(context);
+                final launched = await launchUrl(
+                  uri,
+                  mode: LaunchMode.externalApplication,
+                );
+                if (!launched && mounted) {
+                  ScaffoldMessenger.of(this.context).showSnackBar(
+                    const SnackBar(content: Text('Could not open this app.')),
+                  );
+                }
+              },
+      );
 
   Widget _buildSectionLabel(String label) {
     return Padding(

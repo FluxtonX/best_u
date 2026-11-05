@@ -30,7 +30,8 @@ class WorkoutInputBlock extends StatelessWidget {
             children: [
               Text(
                 label.toUpperCase(),
-                style: TextStyle(fontFamily: 'Outfit', 
+                style: TextStyle(
+                  fontFamily: 'Outfit',
                   color: AppColors.white.withValues(alpha: 0.4),
                   fontSize: 10,
                   fontWeight: FontWeight.w700,
@@ -40,7 +41,8 @@ class WorkoutInputBlock extends StatelessWidget {
               const SizedBox(height: 8),
               Text(
                 value,
-                style: TextStyle(fontFamily: 'Outfit', 
+                style: const TextStyle(
+                  fontFamily: 'Outfit',
                   color: AppColors.white,
                   fontSize: 24,
                   fontWeight: FontWeight.w800,

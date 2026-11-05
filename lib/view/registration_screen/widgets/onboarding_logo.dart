@@ -12,12 +12,13 @@ class OnboardingLogo extends StatelessWidget {
       children: [
         RichText(
           text: const TextSpan(
-            style: TextStyle(fontFamily: 'Outfit', 
+            style: TextStyle(
+              fontFamily: 'Outfit',
               fontSize: 32,
               fontWeight: FontWeight.w800,
               letterSpacing: -0.5,
             ),
-            children: const [
+            children: [
               TextSpan(
                 text: 'Best-',
                 style: TextStyle(color: AppColors.white),
@@ -32,7 +33,8 @@ class OnboardingLogo extends StatelessWidget {
         const SizedBox(height: 4),
         Text(
           '8 Week Transformation Program',
-          style: TextStyle(fontFamily: 'Outfit', 
+          style: TextStyle(
+            fontFamily: 'Outfit',
             color: AppColors.white.withValues(alpha: 0.5),
             fontSize: 12,
             fontWeight: FontWeight.w400,

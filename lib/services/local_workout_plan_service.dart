@@ -36,8 +36,8 @@ class LocalWorkoutPlanService {
     'one arm row': 'Dumbbell-One-Arm-Bent-over-Row-(female)_Shoulders.mp4',
     'plank': 'Front-Elbow-Plank-(male)_Waist-FIX_.mp4',
     'press up': 'Clock-Push-Up_Chest.mp4',
-    'pull ups knuckles away': 'Reverse-grip-Pull-up_Back-FIX_.mp4',
-    'pull ups knuckles towards': 'Sternum-Pull-up-(Gironda)_Back_.mp4',
+    'pull ups knuckles away': 'Sternum-Pull-up-(Gironda)_Back_.mp4',
+    'pull ups knuckles towards': 'Reverse-grip-Pull-up_Back-FIX_.mp4',
     'reverse lunges': 'Dumbbell-Rear-Lunge_Thighs-FIX_.mp4',
     'roller': 'Wheel-Rollout_Waist-FIX2_.mp4',
     'russian twist': 'Russian-Twist-(female)_waist.mp4',
@@ -91,7 +91,7 @@ class LocalWorkoutPlanService {
           'status': '0/${days.length} workouts',
           'isCompleted': false,
           'isCurrent': weekNumber == 1,
-          'isLocked': weekNumber > 1,
+          'isLocked': weekNumber > 4,
           'days': days.map((day) {
             final dayNumber = day['day'] as int? ?? 0;
             return {
@@ -212,7 +212,11 @@ class LocalWorkoutPlanService {
       'previousWeight': null,
       'targetDurationSeconds': null,
       'previousDurationSeconds': null,
-      'hasWeightTarget': weightTargets.isNotEmpty,
+      // Percentage/max-weight instructions still require the user to enter
+      // the actual weight used for the progressive set.
+      'hasWeightTarget': weightTargets.isNotEmpty ||
+          setItems.any((set) =>
+              _containsWeightInstruction(set['instruction']?.toString() ?? '')),
       'type': 'Strength',
       'instructions': instructions,
       'setDetails': setItems.map((set) {
@@ -229,7 +233,8 @@ class LocalWorkoutPlanService {
           'targetDuration': target.durationSeconds == null
               ? null
               : '${_formatRange(target.durationSeconds!)} sec',
-          'hasWeightTarget': target.weightKg != null,
+          'hasWeightTarget': target.weightKg != null ||
+              _containsWeightInstruction(instruction),
         };
       }).toList(),
       'setInstructions':
@@ -264,6 +269,10 @@ class LocalWorkoutPlanService {
               caseSensitive: false)),
     );
   }
+
+  bool _containsWeightInstruction(String instruction) =>
+      RegExp(r'\bkg\b|\bmax\s+weight\b|\bweight\b', caseSensitive: false)
+          .hasMatch(instruction);
 
   _InstructionRange? _extractRange(String value, RegExp pattern) {
     final match = pattern.firstMatch(value);

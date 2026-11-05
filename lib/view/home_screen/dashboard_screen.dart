@@ -499,6 +499,73 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 10),
+                  // ── BestU Facebook Page Link ────────────────────────────
+                  GestureDetector(
+                    onTap: () async {
+                      final uri = Uri.parse('https://www.facebook.com/bestuinfo');
+                      await launchUrl(uri, mode: LaunchMode.externalApplication);
+                    },
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: 14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF131313),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.07),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF1877F2).withValues(alpha: 0.15),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Icon(
+                              Icons.facebook_rounded,
+                              color: Color(0xFF1877F2),
+                              size: 18,
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Best-U on Facebook',
+                                  style: TextStyle(
+                                    fontFamily: 'Outfit',
+                                    color: AppColors.white,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                Text(
+                                  'facebook.com/bestuinfo',
+                                  style: TextStyle(
+                                    fontFamily: 'Outfit',
+                                    color: const Color(0xFF1877F2)
+                                        .withValues(alpha: 0.7),
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Icon(
+                            Icons.open_in_new_rounded,
+                            color: AppColors.white.withValues(alpha: 0.3),
+                            size: 16,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                   const SizedBox(height: 85),
                 ],
               ),
@@ -683,9 +750,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
             children: [
               _workoutChip('${todayWorkout['exercisesCount']} exercises',
                   Icons.fitness_center_rounded),
-              const SizedBox(width: 10),
-              _workoutChip('${todayWorkout['durationMinutes']} min',
-                  Icons.timer_outlined),
             ],
           ),
           const SizedBox(height: 18),

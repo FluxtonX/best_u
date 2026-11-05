@@ -90,7 +90,6 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     try {
       final apiService = ApiService();
       await apiService.updateProfile({'onboardingCompleted': true});
-      await apiService.checkout('price_best_u_default');
       if (!mounted) return;
       Navigator.pushReplacement(
         context,
