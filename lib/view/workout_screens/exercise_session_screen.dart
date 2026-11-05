@@ -1,8 +1,10 @@
+import 'package:best_u/services/exercise_performance.dart';
 import 'dart:async';
 import 'dart:convert';
 
 import 'package:best_u/constant/app_theme_color.dart';
 import 'package:best_u/services/api_service.dart';
+import 'package:best_u/services/workout_goal.dart';
 import 'package:best_u/services/local_workout_plan_service.dart';
 import 'package:best_u/view/widgets/app_bounce_animation.dart';
 import 'package:best_u/view/workout_screens/achievement_screen.dart';
@@ -16,12 +18,14 @@ import 'package:flutter_animate/flutter_animate.dart';
 class ExerciseSessionScreen extends StatefulWidget {
   final List<dynamic> exercises;
   final String workoutId;
+  final int? weekNumber;
   final int? resumeExerciseIndex;
   final int? resumeSetIndex;
   const ExerciseSessionScreen({
     super.key,
     required this.exercises,
     required this.workoutId,
+    this.weekNumber,
     this.resumeExerciseIndex,
     this.resumeSetIndex,
   });
@@ -54,16 +58,21 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
 
   late DateTime _sessionStartTime;
   final Map<String, double> _loggedSetsVolume = {};
+  final Map<String, Map<String, num>> _loggedSetsDetails = {};
   String? _sessionDocId;
   int _currentExerciseIndex = 0;
   int _currentSetIndex = 0;
   VideoPlayerController? _videoController;
   bool _isVideoInitialized = false;
-  bool _showSetRoundAnimation = false;
+  Timer? _videoHoldTimer;
+  bool _isVideoHolding = false;
+  bool _videoHoldTriggered = false;
+  int _videoHoldRemainingSeconds = 0;
 
   // Last results fetched from Firestore (exerciseName -> list of {setNumber, reps, weight})
   Map<String, List<Map<String, dynamic>>> _lastResults = {};
   bool _lastResultsLoaded = false;
+  bool _isLoggingSet = false;
 
   // Exercise descriptions from book
   Map<String, String> _exerciseDescriptions = {};
@@ -71,6 +80,7 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
   // Session improvements tracking for WorkoutCompleteScreen
   final Map<String, String> _sessionImprovements = {};
   int _personalBestsCount = 0;
+  Map<String, String>? _pendingAchievement;
 
   static const String _sessionPrefKey = ExerciseSessionScreen._sessionPrefKey;
 
@@ -95,6 +105,7 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
 
   @override
   void dispose() {
+    _videoHoldTimer?.cancel();
     _weightController.dispose();
     _repsController.dispose();
     _videoController?.dispose();
@@ -119,7 +130,25 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
   }
 
   void _showDescriptionSheet(String exerciseName) {
-    final description = _exerciseDescriptions[exerciseName];
+    String? description = _exerciseDescriptions[exerciseName];
+    if (description == null) {
+      final normalized = exerciseName.trim().toLowerCase();
+      for (final entry in _exerciseDescriptions.entries) {
+        if (entry.key.trim().toLowerCase() == normalized) {
+          description = entry.value;
+          break;
+        }
+      }
+    }
+    description ??= _exerciseDescriptions.entries
+        .firstWhere(
+          (entry) =>
+              entry.key.toLowerCase().contains(exerciseName.toLowerCase()) ||
+              exerciseName.toLowerCase().contains(entry.key.toLowerCase()),
+          orElse: () => const MapEntry('', ''),
+        )
+        .value;
+    if (description.isEmpty) description = null;
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
@@ -237,7 +266,8 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
     }
   }
 
-  /// Calculate goal: 6 reps hit -> +5kg overload (goal 3-4 reps), otherwise next rep progression
+  /// Calculate the next goal using the current workout week and the user's
+  /// latest entered result.
   Map<String, dynamic> _goalForCurrentSet() {
     final last = _lastResultForCurrentSet();
     final exercise = widget.exercises[_currentExerciseIndex];
@@ -245,78 +275,12 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
         ? Map<String, dynamic>.from(exercise)
         : <String, dynamic>{};
     final currentSet = _currentSetDetails(exerciseMap);
-    final hasWeight = currentSet['hasWeightTarget'] == true;
-
-    if (last == null) {
-      // No history — show plan instruction as goal
-      return {
-        'reps': null,
-        'weight': null,
-        'displayText': currentSet['goal']?.toString() ?? '--',
-        'isOverload': false,
-      };
-    }
-
-    final lastReps = last['reps'] as int? ?? 0;
-    final lastWeight = last['weight'] as double? ?? 0.0;
-
-    // Nasir Sir formula: As soon as they can hit 6 reps on an exercise,
-    // the next time they do that week the weight goes up by 5kg. (Goal: 3-4 reps on new weight)
-    if (hasWeight && lastWeight > 0 && lastReps >= 6) {
-      final newWeight = lastWeight + 5.0;
-      final weightStr = newWeight == newWeight.roundToDouble()
-          ? newWeight.round().toString()
-          : newWeight.toStringAsFixed(1);
-      return {
-        'reps': 4,
-        'weight': newWeight,
-        'displayText': '3-4 reps x ${weightStr}kg (+5kg)',
-        'isOverload': true,
-      };
-    }
-
-    // Parse target reps from the plan if available
-    final targetRepsStr = currentSet['targetReps']?.toString();
-    int? planTargetReps;
-    if (targetRepsStr != null) {
-      planTargetReps = int.tryParse(targetRepsStr.split('-').last.trim());
-    }
-
-    int goalReps = (lastReps + 1).clamp(1, 6);
-    double goalWeight = lastWeight;
-
-    if (hasWeight &&
-        planTargetReps != null &&
-        lastReps >= planTargetReps &&
-        lastWeight > 0) {
-      goalWeight = lastWeight + 5.0;
-      final weightStr = goalWeight == goalWeight.roundToDouble()
-          ? goalWeight.round().toString()
-          : goalWeight.toStringAsFixed(1);
-      return {
-        'reps': 4,
-        'weight': goalWeight,
-        'displayText': '3-4 reps x ${weightStr}kg (+5kg)',
-        'isOverload': true,
-      };
-    }
-
-    String display;
-    if (hasWeight && goalWeight > 0) {
-      final weightStr = goalWeight == goalWeight.roundToDouble()
-          ? goalWeight.round().toString()
-          : goalWeight.toStringAsFixed(1);
-      display = '$goalReps x ${weightStr}kg';
-    } else {
-      display = '$goalReps reps';
-    }
-
-    return {
-      'reps': goalReps,
-      'weight': goalWeight,
-      'displayText': display,
-      'isOverload': false,
-    };
+    return workoutGoal(
+      currentSet: currentSet,
+      last: last,
+      isTimed: _isTimedExercise(exerciseMap),
+      weekNumber: widget.weekNumber,
+    );
   }
 
   String _lastResultDisplayText() {
@@ -330,7 +294,11 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
           : weight.toStringAsFixed(1);
       return '$reps x ${wStr}kg';
     }
-    return reps > 0 ? '$reps reps' : '--';
+    final exercise = Map<String, dynamic>.from(
+        widget.exercises[_currentExerciseIndex] as Map);
+    return reps > 0
+        ? '$reps ${_isTimedExercise(exercise) ? 'seconds' : 'reps'}'
+        : '--';
   }
 
   // ─── Session Save / Resume ──────────────────────────────────────────────────
@@ -473,6 +441,11 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
   // ─── Video ──────────────────────────────────────────────────────────────────
 
   void _initializeVideo() {
+    _videoHoldTimer?.cancel();
+    _videoHoldTimer = null;
+    _isVideoHolding = false;
+    _videoHoldTriggered = false;
+    _videoHoldRemainingSeconds = 0;
     _videoController?.dispose();
     _videoController = null;
     setState(() {
@@ -497,6 +470,7 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
         _videoController =
             VideoPlayerController.networkUrl(Uri.parse(videoUrl));
       }
+      _videoController!.addListener(_handleVideoProgress);
 
       _videoController!.initialize().then((_) {
         if (mounted) {
@@ -535,6 +509,7 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
     widget.exercises[_currentExerciseIndex] = localExercise;
     _videoController?.dispose();
     _videoController = VideoPlayerController.asset(localVideoUrl);
+    _videoController!.addListener(_handleVideoProgress);
     _videoController!.initialize().then((_) {
       if (!mounted) return;
       setState(() {
@@ -559,9 +534,94 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
     );
   }
 
+  Map<String, dynamic>? _videoHoldSettings() {
+    final exercise = widget.exercises[_currentExerciseIndex];
+    if (exercise is! Map) return null;
+    final raw = exercise['videoHold'];
+    if (raw is! Map) return null;
+
+    final settings = Map<String, dynamic>.from(raw);
+    if (settings['enabled'] != true) return null;
+
+    final holdAtSeconds = (settings['holdAtSeconds'] as num?)?.toDouble();
+    final holdSeconds = (settings['holdSeconds'] as num?)?.ceil();
+    if (holdAtSeconds == null ||
+        holdAtSeconds < 0 ||
+        holdSeconds == null ||
+        holdSeconds <= 0) {
+      return null;
+    }
+    return {
+      'holdAtSeconds': holdAtSeconds,
+      'holdSeconds': holdSeconds,
+      'text': settings['text']?.toString() ?? 'HOLD',
+    };
+  }
+
+  String _videoHoldLabel() =>
+      _videoHoldSettings()?['text']?.toString().toUpperCase() ?? 'HOLD';
+
+  void _handleVideoProgress() {
+    final controller = _videoController;
+    if (controller == null || !controller.value.isInitialized) return;
+
+    final position = controller.value.position;
+    if (position.inMilliseconds < 500 && _videoHoldTriggered) {
+      _videoHoldTriggered = false;
+    }
+    if (_isVideoHolding || _videoHoldTriggered) return;
+
+    final settings = _videoHoldSettings();
+    if (settings == null) return;
+    final holdAtSeconds = settings['holdAtSeconds'] as double;
+    if (position.inMilliseconds >= (holdAtSeconds * 1000).round()) {
+      _startVideoHold(settings);
+    }
+  }
+
+  void _startVideoHold(Map<String, dynamic> settings) {
+    if (_isVideoHolding || _videoHoldTriggered) return;
+    final controller = _videoController;
+    if (controller == null) return;
+
+    _videoHoldTriggered = true;
+    _videoHoldTimer?.cancel();
+    final seconds = settings['holdSeconds'] as int;
+    controller.pause();
+    if (mounted) {
+      setState(() {
+        _isVideoHolding = true;
+        _videoHoldRemainingSeconds = seconds;
+      });
+    }
+
+    _videoHoldTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+
+      final next = _videoHoldRemainingSeconds - 1;
+      if (next <= 0) {
+        timer.cancel();
+        _videoHoldTimer = null;
+        setState(() {
+          _isVideoHolding = false;
+          _videoHoldRemainingSeconds = 0;
+        });
+        controller.play();
+        return;
+      }
+
+      setState(() {
+        _videoHoldRemainingSeconds = next;
+      });
+    });
+  }
+
   // ─── Logging & Advancing ────────────────────────────────────────────────────
 
-  Future<void> _logSet() async {
+  Future<bool> _logSet() async {
     final exercise = widget.exercises[_currentExerciseIndex];
     final currentSet = _currentSetDetails(
       Map<String, dynamic>.from(exercise as Map),
@@ -573,27 +633,46 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
     final setNum = currentSet['set'] as int? ?? _currentSetIndex + 1;
 
     try {
+      if (loggedReps <= 0 || loggedWeight < 0 || !loggedWeight.isFinite) {
+        throw ArgumentError(
+            'Enter a positive measurement and a nonnegative weight.');
+      }
       await apiService.logSet({
+        'logId': '${_sessionDocId}_${_currentExerciseIndex}_$setNum',
+        'measurement': _isTimedExercise(Map<String, dynamic>.from(exercise))
+            ? 'seconds'
+            : 'reps',
+        'weightUnit': 'kg',
         'workoutId': widget.workoutId,
         'exerciseName': exerciseName,
         'weight': loggedWeight,
         'reps': loggedReps,
         'setNumber': setNum,
+        'weekNumber': widget.weekNumber,
         'goal': currentSet['goal'] ?? currentSet['instruction'],
       });
       final setKey = '$exerciseName-$setNum';
       _loggedSetsVolume[setKey] = loggedWeight * loggedReps;
+      _loggedSetsDetails[setKey] = {'reps': loggedReps, 'weight': loggedWeight};
       _updateSessionProgress(isCompleted: false);
     } catch (e) {
       debugPrint("Error logging set: $e");
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Could not save this set. Please try again.'),
+        ));
+      }
+      return false;
     }
 
     // Check for personal best
     _checkPersonalBest(exerciseName, setNum, loggedReps, loggedWeight);
+    return true;
   }
 
   void _checkPersonalBest(
       String exerciseName, int setNum, int loggedReps, double loggedWeight) {
+    if (setNum != 2 || loggedReps <= 0) return;
     final sets = _lastResults[exerciseName] ?? [];
     Map<String, dynamic>? last;
     try {
@@ -605,38 +684,69 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
     bool isPB = false;
     int repDiff = loggedReps;
     double weightDiff = loggedWeight;
+    int lastReps = 0;
+    double lastWeight = 0.0;
 
     if (last == null) {
       // First time logging this set of this exercise — it is a Personal Best!
       isPB = loggedReps > 0 || loggedWeight > 0;
     } else {
-      final lastReps = last['reps'] as int? ?? 0;
-      final lastWeight = last['weight'] as double? ?? 0.0;
+      // Compare against the immediately previous workout result. A best
+      // value may come from an older workout and suppress a real improvement.
+      lastReps = (last['reps'] as num?)?.toInt() ??
+          (last['bestReps'] as num?)?.toInt() ??
+          0;
+      lastWeight = (last['weight'] as num?)?.toDouble() ??
+          (last['bestWeight'] as num?)?.toDouble() ??
+          0.0;
       repDiff = loggedReps - lastReps;
       weightDiff = loggedWeight - lastWeight;
 
       if (loggedWeight > 0 && lastWeight > 0) {
         // Weight exercise: PB if more weight, or same weight + more reps
-        isPB = loggedWeight > lastWeight ||
-            (loggedWeight >= lastWeight && loggedReps > lastReps);
+        isPB = beatsPerformance(loggedReps, loggedWeight, lastReps, lastWeight);
       } else {
         // Bodyweight / timed: PB if more reps/seconds
-        isPB = loggedReps > lastReps;
+        isPB = beatsPerformance(loggedReps, loggedWeight, lastReps, lastWeight);
       }
     }
 
     if (isPB) {
+      final records = _lastResults.putIfAbsent(exerciseName, () => []);
+      records.removeWhere((record) => record['setNumber'] == setNum);
+      records.add({
+        'setNumber': setNum,
+        'bestReps': loggedReps,
+        'bestWeight': loggedWeight,
+        'reps': loggedReps,
+        'weight': loggedWeight
+      });
       _personalBestsCount++;
+      final unit = _isTimedExercise(Map<String, dynamic>.from(
+              widget.exercises[_currentExerciseIndex] as Map))
+          ? 'seconds'
+          : 'reps';
       final wStr = loggedWeight > 0
           ? ' x ${loggedWeight == loggedWeight.roundToDouble() ? loggedWeight.round() : loggedWeight.toStringAsFixed(1)}kg'
           : '';
 
+      final strengthIncrease = last == null
+          ? null
+          : performanceIncrease(loggedReps, loggedWeight, lastReps, lastWeight);
+      final percentageText = strengthIncrease != null && strengthIncrease > 0
+          ? ' That is a ${strengthIncrease.toStringAsFixed(1)}% strength increase.'
+          : '';
+      _pendingAchievement = {
+        'exerciseName': 'NEW PERSONAL BEST!',
+        'message': '$exerciseName: $loggedReps $unit$wStr.$percentageText',
+      };
+
       if (last == null) {
-        _sessionImprovements[exerciseName] = '$loggedReps reps$wStr';
+        _sessionImprovements[exerciseName] = '$loggedReps $unit$wStr';
       } else {
         final wDiffStr = weightDiff > 0 ? ' (+$weightDiff kg)' : '';
         final repSign = repDiff >= 0 ? '+' : '';
-        _sessionImprovements[exerciseName] = '$repSign$repDiff reps$wDiffStr';
+        _sessionImprovements[exerciseName] = '$repSign$repDiff $unit$wDiffStr';
       }
     }
   }
@@ -646,9 +756,32 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
   }
 
   void _onCompleteExercise() async {
-    await _logSet();
+    if (_isLoggingSet || !_lastResultsLoaded) return;
+    if ((int.tryParse(_repsController.text) ?? 0) <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Enter the reps or seconds completed before saving.'),
+      ));
+      return;
+    }
+    _isLoggingSet = true;
+    final saved = await _logSet();
+    _isLoggingSet = false;
+    if (!saved || !mounted) return;
 
-    if (!mounted) return;
+    final achievement = _pendingAchievement;
+    _pendingAchievement = null;
+    if (achievement != null) {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => AchievementScreen(
+            exerciseName: achievement['exerciseName']!,
+            message: achievement['message']!,
+          ),
+        ),
+      );
+      if (!mounted) return;
+    }
 
     final nextPosition = _nextWorkoutPosition();
     if (nextPosition == null) {
@@ -657,28 +790,45 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
       return;
     }
 
-    final isNewSetRound = nextPosition.setIndex != _currentSetIndex;
     setState(() {
       _currentExerciseIndex = nextPosition.exerciseIndex;
       _currentSetIndex = nextPosition.setIndex;
       _weightController.clear();
       _repsController.clear();
-      _showSetRoundAnimation = isNewSetRound;
     });
     _initializeVideo();
     await _saveSession();
+  }
 
-    if (isNewSetRound) {
-      Future.delayed(const Duration(milliseconds: 1200), () {
-        if (!mounted) return;
-        setState(() {
-          _showSetRoundAnimation = false;
-        });
-      });
+  bool _checkCleanSweep() {
+    bool hasMultiSetExercise = false;
+    for (var exercise in widget.exercises) {
+      if (exercise is! Map) continue;
+      final sets = exercise['sets'];
+      if (sets is! int || sets < 2) continue;
+
+      hasMultiSetExercise = true;
+      final exerciseName = exercise['name']?.toString() ?? '';
+
+      final set1 = _loggedSetsDetails['$exerciseName-1'];
+      final set2 = _loggedSetsDetails['$exerciseName-2'];
+
+      if (set1 == null || set2 == null) return false;
+
+      final reps1 = set1['reps'] ?? 0;
+      final weight1 = set1['weight'] ?? 0.0;
+      final reps2 = set2['reps'] ?? 0;
+      final weight2 = set2['weight'] ?? 0.0;
+
+      final volume1 = reps1 * (weight1 > 0 ? weight1 : 1);
+      final volume2 = reps2 * (weight2 > 0 ? weight2 : 1);
+      if (volume2 <= volume1) return false;
     }
+    return hasMultiSetExercise;
   }
 
   Future<void> _completeWorkout() async {
+    final bool isCleanSweep = _checkCleanSweep();
     try {
       await _updateSessionProgress(isCompleted: true);
       await _clearSession();
@@ -696,6 +846,7 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
               durationMinutes: durationMinutes,
               personalBests: _personalBestsCount,
               improvements: Map<String, String>.from(_sessionImprovements),
+              isCleanSweep: isCleanSweep,
             ),
           ),
         ),
@@ -715,6 +866,7 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
               durationMinutes: durationMinutes,
               personalBests: _personalBestsCount,
               improvements: Map<String, String>.from(_sessionImprovements),
+              isCleanSweep: isCleanSweep,
             ),
           ),
         ),
@@ -731,18 +883,13 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
   }
 
   bool _isTimedExercise(Map<String, dynamic> exercise) {
-    // Timed if durationSeconds is set OR no reps in any set instruction
-    if (exercise['durationSeconds'] != null &&
-        exercise['durationSeconds'].toString().isNotEmpty) {
+    final name = (exercise['name'] as String?)?.toLowerCase() ?? '';
+    if (name.contains('plank') ||
+        name.contains('wall sit') ||
+        name.contains('hold')) {
       return true;
     }
-    final reps = exercise['reps']?.toString().trim();
-    return reps == null || reps.isEmpty || reps == 'See instructions';
-  }
-
-  String _currentSetLabel(Map<String, dynamic> exercise) {
-    final setNumber = _currentSetDetails(exercise)['set'];
-    return 'SET ${setNumber ?? _currentSetIndex + 1}';
+    return false;
   }
 
   List<Map<String, dynamic>> _setDetailsFor(dynamic exercise) {
@@ -830,6 +977,24 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
     return null;
   }
 
+  _WorkoutPosition? _prevWorkoutPosition() {
+    for (var index = _currentExerciseIndex - 1; index >= 0; index--) {
+      if (_exerciseHasSet(index, _currentSetIndex)) {
+        return _WorkoutPosition(index, _currentSetIndex);
+      }
+    }
+
+    for (var setIndex = _currentSetIndex - 1; setIndex >= 0; setIndex--) {
+      for (var index = widget.exercises.length - 1; index >= 0; index--) {
+        if (_exerciseHasSet(index, setIndex)) {
+          return _WorkoutPosition(index, setIndex);
+        }
+      }
+    }
+
+    return null;
+  }
+
   bool _exerciseHasSet(int exerciseIndex, int setIndex) {
     if (exerciseIndex < 0 || exerciseIndex >= widget.exercises.length) {
       return false;
@@ -883,15 +1048,31 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
         Map<String, dynamic>.from(widget.exercises[_currentExerciseIndex]);
     final progress = _currentSetStep / _totalSetSteps;
     final hasWeightInput = _hasWeightInput(exercise);
-    final isTimed = _isTimedExercise(exercise);
     final currentSetRound = _currentSetIndex + 1;
     final maxSetCount = _maxSetCount;
 
     return PopScope(
+      canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
-        if (didPop) {
+        if (didPop) return;
+
+        final prev = _prevWorkoutPosition();
+        if (prev != null) {
+          setState(() {
+            _currentExerciseIndex = prev.exerciseIndex;
+            _currentSetIndex = prev.setIndex;
+            _weightController.clear();
+            _repsController.clear();
+          });
+          _initializeVideo();
+          await _saveSession();
+        } else {
+          // At the very first exercise/set, pop out of the screen
           await _updateSessionProgress(isCompleted: false);
           await _saveSession();
+          if (context.mounted) {
+            Navigator.pop(context);
+          }
         }
       },
       child: Scaffold(
@@ -911,15 +1092,23 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
                           padding: EdgeInsets.zero,
                           constraints: const BoxConstraints(),
                           onPressed: () async {
-                            await _updateSessionProgress(isCompleted: false);
-                            await _saveSession();
-                            if (mounted) Navigator.pop(context);
+                            final prev = _prevWorkoutPosition();
+                            if (prev != null) {
+                              setState(() {
+                                _currentExerciseIndex = prev.exerciseIndex;
+                                _currentSetIndex = prev.setIndex;
+                                _weightController.clear();
+                                _repsController.clear();
+                              });
+                              _initializeVideo();
+                              await _saveSession();
+                            }
                           },
                           icon: const Icon(Icons.arrow_back_ios_new_rounded,
                               color: Colors.white, size: 18),
                         ),
                         Text(
-                          'Set $currentSetRound of $maxSetCount • Exercise ${_currentExerciseIndex + 1} of ${widget.exercises.length}',
+                          '${currentSetRound == 1 ? 'Warmup' : 'Set $currentSetRound'} of $maxSetCount • Exercise ${_currentExerciseIndex + 1} of ${widget.exercises.length}',
                           style: const TextStyle(
                             fontFamily: 'Outfit',
                             color: AppColors.primary,
@@ -933,7 +1122,7 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
                           onPressed: () async {
                             await _updateSessionProgress(isCompleted: false);
                             await _saveSession();
-                            if (mounted) Navigator.pop(context);
+                            if (context.mounted) Navigator.pop(context);
                           },
                           icon: const Icon(Icons.close_rounded,
                               color: Colors.white, size: 20),
@@ -961,10 +1150,6 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
                         ),
                       ),
                     ),
-                    if (_showSetRoundAnimation) ...[
-                      const SizedBox(height: 6),
-                      _buildSetRoundBanner(currentSetRound),
-                    ],
                   ],
                 ),
               ),
@@ -1162,6 +1347,42 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
                                                   ],
                                                 ),
                                         ),
+                                  if (_isVideoHolding)
+                                    Positioned.fill(
+                                      child: IgnorePointer(
+                                        child: Container(
+                                          color: Colors.black
+                                              .withValues(alpha: 0.48),
+                                          alignment: Alignment.center,
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Text(
+                                                '${_videoHoldLabel()} FOR $_videoHoldRemainingSeconds SECONDS',
+                                                textAlign: TextAlign.center,
+                                                style: const TextStyle(
+                                                  fontFamily: 'Outfit',
+                                                  color: Colors.white,
+                                                  fontSize: 18,
+                                                  fontWeight: FontWeight.w900,
+                                                  letterSpacing: 0.7,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 10),
+                                              Text(
+                                                '$_videoHoldRemainingSeconds',
+                                                style: const TextStyle(
+                                                  fontFamily: 'Outfit',
+                                                  color: AppColors.primary,
+                                                  fontSize: 34,
+                                                  fontWeight: FontWeight.w900,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                 ],
                               ),
                             ),
@@ -1186,14 +1407,28 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Text(
-                                _currentSetLabel(exercise),
-                                style: const TextStyle(
-                                  fontFamily: 'Outfit',
-                                  color: AppColors.primary,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                ),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'SET',
+                                    style: TextStyle(
+                                      fontFamily: 'Outfit',
+                                      color: Colors.white,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${_currentSetDetails(exercise)['set'] ?? _currentSetIndex + 1}',
+                                    style: const TextStyle(
+                                      fontFamily: 'Outfit',
+                                      color: AppColors.primary,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ],
                               ),
                               GestureDetector(
                                 onTap: () => _showDescriptionSheet(
@@ -1257,8 +1492,8 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
                                 ),
                                 const SizedBox(width: 10),
                                 _buildInputBox(
-                                  isTimed
-                                      ? "Seconds Achieved"
+                                  _isTimedExercise(exercise)
+                                      ? "Seconds Completed"
                                       : "Reps Completed",
                                   _repsController,
                                   keyboardType: TextInputType.number,
@@ -1269,8 +1504,8 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
                             Row(
                               children: [
                                 _buildInputBox(
-                                  isTimed
-                                      ? "Seconds Achieved"
+                                  _isTimedExercise(exercise)
+                                      ? "Seconds Completed"
                                       : "Reps Completed",
                                   _repsController,
                                   keyboardType: TextInputType.number,
@@ -1326,38 +1561,6 @@ class _ExerciseSessionScreenState extends State<ExerciseSessionScreen>
   }
 
   // ─── Widgets ────────────────────────────────────────────────────────────────
-
-  Widget _buildSetRoundBanner(int setRound) {
-    return Container(
-      key: ValueKey('set-round-$setRound'),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: BoxDecoration(
-        color: AppColors.primary.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.primary.withValues(alpha: 0.32)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(
-            Icons.repeat_rounded,
-            color: AppColors.primary,
-            size: 14,
-          ),
-          const SizedBox(width: 6),
-          Text(
-            'Set $setRound round started',
-            style: const TextStyle(
-              fontFamily: 'Outfit',
-              color: AppColors.primary,
-              fontSize: 11,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 
   /// Replaces the old SET / TARGET boxes with the new Last Result | Goal layout
   Widget _buildLastResultAndGoal(Map<String, dynamic> exercise) {

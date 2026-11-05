@@ -29,6 +29,26 @@ class _SignUpScreenState extends State<SignUpScreen> {
   final AuthService _authService = AuthService();
   bool _isLoading = false;
   bool _agreedToTerms = false;
+
+  @override
+  void initState() {
+    super.initState();
+    passwordController.addListener(_onPasswordChanged);
+  }
+
+  void _onPasswordChanged() {
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    passwordController.removeListener(_onPasswordChanged);
+    emailController.dispose();
+    passwordController.dispose();
+    confirmPasswordController.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
@@ -129,9 +149,16 @@ class _SignUpScreenState extends State<SignUpScreen> {
                             ),
                           ),
                           const SizedBox(height: 16),
-                          _buildRequirement('Minimum 8 characters', false),
-                          _buildRequirement('One number', false),
-                          _buildRequirement('One uppercase letter', false),
+                          _buildRequirement('Minimum 6 characters',
+                              passwordController.text.length >= 6),
+                          _buildRequirement(
+                              'One number',
+                              passwordController.text
+                                  .contains(RegExp(r'[0-9]'))),
+                          _buildRequirement(
+                              'One uppercase letter',
+                              passwordController.text
+                                  .contains(RegExp(r'[A-Z]'))),
                         ],
                       ),
                     ),
@@ -161,7 +188,8 @@ class _SignUpScreenState extends State<SignUpScreen> {
                           checkColor: Colors.white,
                           visualDensity:
                               const VisualDensity(horizontal: -4, vertical: -4),
-                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
                           side: BorderSide(
                             color: AppColors.white.withValues(alpha: 0.5),
                             width: 1.5,
@@ -268,7 +296,8 @@ class _SignUpScreenState extends State<SignUpScreen> {
                     Row(
                       children: [
                         Expanded(
-                          child: Divider(color: AppColors.white.withValues(alpha: 0.1)),
+                          child: Divider(
+                              color: AppColors.white.withValues(alpha: 0.1)),
                         ),
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -284,7 +313,8 @@ class _SignUpScreenState extends State<SignUpScreen> {
                           ),
                         ),
                         Expanded(
-                          child: Divider(color: AppColors.white.withValues(alpha: 0.1)),
+                          child: Divider(
+                              color: AppColors.white.withValues(alpha: 0.1)),
                         ),
                       ],
                     ),
@@ -315,7 +345,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
 
   Future<void> _createAccount() async {
     FocusScope.of(context).unfocus();
-    final email = emailController.text.trim();
+    final email = emailController.text.trim().toLowerCase();
     final password = passwordController.text.trim();
     final confirmPassword = confirmPasswordController.text.trim();
 
@@ -328,7 +358,8 @@ class _SignUpScreenState extends State<SignUpScreen> {
       return;
     }
 
-    if (!RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$').hasMatch(email)) {
+    if (!RegExp(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$')
+        .hasMatch(email)) {
       AppSnackBar.show(
         context,
         'Please enter a valid email address.',
@@ -387,14 +418,14 @@ class _SignUpScreenState extends State<SignUpScreen> {
           type: AppSnackType.success,
         );
         NotificationService.instance.showWelcomeNotification();
-        Navigator.pushNamedAndRemoveUntil(context, '/registration', (route) => false);
+        Navigator.pushNamedAndRemoveUntil(
+            context, '/registration', (route) => false);
       }
     } catch (e) {
       if (!mounted) return;
       AppSnackBar.show(context, e.toString(), type: AppSnackType.error);
     } finally {
-      if (!mounted) return;
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -418,23 +449,25 @@ class _SignUpScreenState extends State<SignUpScreen> {
           final data = jsonDecode(response.body)['data'];
           if (data != null && data['onboardingCompleted'] == true) {
             NotificationService.instance.showWelcomeNotification();
-            Navigator.pushNamedAndRemoveUntil(context, '/home', (route) => false);
+            Navigator.pushNamedAndRemoveUntil(
+                context, '/home', (route) => false);
           } else {
             NotificationService.instance.showWelcomeNotification();
-            Navigator.pushNamedAndRemoveUntil(context, '/registration', (route) => false);
+            Navigator.pushNamedAndRemoveUntil(
+                context, '/registration', (route) => false);
           }
         } else {
           // If profile doesn't exist yet, go to onboarding.
           NotificationService.instance.showWelcomeNotification();
-          Navigator.pushNamedAndRemoveUntil(context, '/registration', (route) => false);
+          Navigator.pushNamedAndRemoveUntil(
+              context, '/registration', (route) => false);
         }
       }
     } catch (e) {
       if (!mounted) return;
       AppSnackBar.show(context, e.toString(), type: AppSnackType.error);
     } finally {
-      if (!mounted) return;
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -445,7 +478,8 @@ class _SignUpScreenState extends State<SignUpScreen> {
         children: [
           Icon(
             isMet ? Icons.check_circle_rounded : Icons.close_rounded,
-            color: isMet ? Colors.green : AppColors.primary.withValues(alpha: 0.5),
+            color:
+                isMet ? Colors.green : AppColors.primary.withValues(alpha: 0.5),
             size: 16,
           ),
           const SizedBox(width: 10),
@@ -453,7 +487,9 @@ class _SignUpScreenState extends State<SignUpScreen> {
             text,
             style: TextStyle(
               fontFamily: 'Outfit',
-              color: isMet ? Colors.green : AppColors.primary.withValues(alpha: 0.5),
+              color: isMet
+                  ? Colors.green
+                  : AppColors.primary.withValues(alpha: 0.5),
               fontSize: 13,
               fontWeight: FontWeight.w500,
             ),

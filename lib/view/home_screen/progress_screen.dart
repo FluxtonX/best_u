@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:best_u/constant/app_theme_color.dart';
 import 'package:best_u/services/api_service.dart';
 import 'package:best_u/view/home_screen/all_personal_bests_screen.dart';
+import 'package:best_u/view/widgets/app_bounce_animation.dart';
 import 'package:best_u/view/widgets/app_snack_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -17,15 +18,17 @@ class ProgressScreen extends StatefulWidget {
 }
 
 class _ProgressScreenState extends State<ProgressScreen>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, AutomaticKeepAliveClientMixin {
   Map<String, dynamic>? _summary;
   List<Map<String, dynamic>> _weightHistory = [];
-  List<Map<String, dynamic>> _weeklyWorkouts = [];
   List<Map<String, dynamic>> _personalBests = [];
   Map<String, dynamic>? _transformationPhotos;
   bool _isLoading = true;
   late final AnimationController _graphController;
   late final Animation<double> _graphAnimation;
+
+  @override
+  bool get wantKeepAlive => true;
 
   static const Color _card = Color(0xFF17181C);
   static const Color _stroke = Color(0xFF2A2B31);
@@ -53,14 +56,14 @@ class _ProgressScreenState extends State<ProgressScreen>
     super.dispose();
   }
 
-  Future<void> _fetchData() async {
+  Future<void> _fetchData({bool forceRefresh = false}) async {
     try {
       final apiService = ApiService();
       final responses = await Future.wait([
-        apiService.getProgressSummary(),
-        apiService.getWeightHistory(),
-        apiService.getPersonalBests(),
-        apiService.getTransformationPhotos(),
+        apiService.getProgressSummary(forceRefresh: forceRefresh),
+        apiService.getWeightHistory(forceRefresh: forceRefresh),
+        apiService.getPersonalBests(forceRefresh: forceRefresh),
+        apiService.getTransformationPhotos(forceRefresh: forceRefresh),
       ]);
 
       final summaryData = _responseData(responses[0]);
@@ -72,7 +75,6 @@ class _ProgressScreenState extends State<ProgressScreen>
       setState(() {
         _summary = _asMap(summaryData);
         _weightHistory = _asMapList(weightData);
-        _weeklyWorkouts = _asMapList(_summary?['weeklyWorkouts']);
         _personalBests = _asMapList(personalBestData);
         _transformationPhotos = _asMap(photosData);
         _isLoading = false;
@@ -108,48 +110,7 @@ class _ProgressScreenState extends State<ProgressScreen>
 
   @override
   Widget build(BuildContext context) {
-    if (_isLoading) {
-      // Temporarily set mock data for Skeletonizer
-      _summary = {
-        'totalWorkoutMinutes': 180,
-        'workoutIncreasePercent': 12,
-        'weightLost': 2.4,
-        'weightTrend': -2.4,
-        'proteinPercentage': 18,
-        'completionRate': 85,
-        'avgTime': 42.5,
-        'totalCalories': 1250,
-        'heartRate': 135,
-        'completedThisWeek': 3,
-        'totalThisWeek': 6,
-        'weeklyWorkouts': List.generate(
-            6,
-            (index) => {
-                  'day': ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][index],
-                  'value': index % 2 == 0 ? 24.0 : 12.0
-                }),
-      };
-      _weightHistory = List.generate(
-          6,
-          (index) => {
-                'day': ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][index],
-                'value': 75.0 - (index * 0.2)
-              });
-      _weeklyWorkouts = List.generate(
-          6,
-          (index) => {
-                'day': ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][index],
-                'value': index % 2 == 0 ? 24.0 : 12.0
-              });
-      _personalBests = List.generate(
-          3,
-          (index) => {
-                'exercise': 'Bench Press',
-                'value': '45.0 kg',
-                'date': 'Jun 12, 2026',
-                'rating': 4,
-              });
-    }
+    super.build(context);
 
     return Scaffold(
         backgroundColor: AppColors.background,
@@ -162,7 +123,7 @@ class _ProgressScreenState extends State<ProgressScreen>
               duration: const Duration(milliseconds: 1000),
             ),
             child: RefreshIndicator(
-              onRefresh: _fetchData,
+              onRefresh: () => _fetchData(forceRefresh: true),
               color: AppColors.primary,
               child: SingleChildScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
@@ -181,8 +142,6 @@ class _ProgressScreenState extends State<ProgressScreen>
                           const SizedBox(height: 16),
                           _buildWeightProgressCard(),
                           const SizedBox(height: 16),
-                          _buildWeeklyWorkoutsCard(),
-                          const SizedBox(height: 16),
                           _buildBanner(
                             icon: Icons.check_circle_outline_rounded,
                             text: _summary?['masteredBanner'] ??
@@ -198,6 +157,8 @@ class _ProgressScreenState extends State<ProgressScreen>
                           _buildActivityGrid(),
                           const SizedBox(height: 16),
                           _buildPersonalBestCard(),
+                          const SizedBox(height: 16),
+                          _buildStrengthIncreaseCard(),
                         ],
                       ),
                     ),
@@ -351,7 +312,7 @@ class _ProgressScreenState extends State<ProgressScreen>
                 ),
               ),
             )
-          else
+          else ...[
             Row(
               children: [
                 // Before Photo
@@ -388,8 +349,265 @@ class _ProgressScreenState extends State<ProgressScreen>
                 ),
               ],
             ),
+            if (beforeUrl != null && afterUrl != null) ...[
+              const SizedBox(height: 16),
+              AppBounceAnimation(
+                onTap: () => _showChallengeReportDialog(beforeUrl, afterUrl),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFFF2B84B), Color(0xFFC6934A)],
+                    ),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.military_tech_rounded,
+                          color: Colors.black, size: 20),
+                      SizedBox(width: 8),
+                      Text(
+                        'View Challenge Results & Report',
+                        style: TextStyle(
+                          fontFamily: 'Outfit',
+                          color: Colors.black,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
         ],
       ),
+    );
+  }
+
+  void _showChallengeReportDialog(String beforeUrl, String afterUrl) {
+    final strengthInc = _summary?['strengthIncreasePercent'] ?? 0.0;
+    final volumeInc = _summary?['volumeIncreasePercent'] ?? 0.0;
+    final weightLost = _summary?['weightLost'] ?? 0.0;
+    bool isSubmitting = false;
+
+    showDialog(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.85),
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            return Dialog(
+              backgroundColor: Colors.transparent,
+              insetPadding:
+                  const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+              child: Container(
+                padding: const EdgeInsets.all(22),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF161616),
+                  borderRadius: BorderRadius.circular(26),
+                  border: Border.all(
+                    color: AppColors.primary.withValues(alpha: 0.3),
+                  ),
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // Header Trophy
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: AppColors.primary.withValues(alpha: 0.15),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(Icons.emoji_events_rounded,
+                            color: AppColors.primary, size: 36),
+                      ),
+                      const SizedBox(height: 14),
+                      const Text(
+                        '8-Week Challenge Summary',
+                        style: TextStyle(
+                          fontFamily: 'Outfit',
+                          color: Colors.white,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Best-U Champion Selection Results',
+                        style: TextStyle(
+                          fontFamily: 'Outfit',
+                          color: AppColors.primary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      // Before & After Side by Side
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _photoBox(
+                              url: beforeUrl,
+                              label: 'BEFORE',
+                              sublabel: 'Day 1',
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: _photoBox(
+                              url: afterUrl,
+                              label: 'AFTER',
+                              sublabel: 'Week 8',
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 18),
+                      // Results Breakdown
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1E1E24),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.05),
+                          ),
+                        ),
+                        child: Column(
+                          children: [
+                            _reportMetricRow(
+                                'Strength Increase',
+                                '${_signedValue(strengthInc)}%',
+                                AppColors.primary),
+                            const Divider(color: Colors.white10, height: 16),
+                            _reportMetricRow('Set Volume Gain',
+                                '${_signedValue(volumeInc)}%', _green),
+                            const Divider(color: Colors.white10, height: 16),
+                            _reportMetricRow(
+                                'Total Weight Lost', '$weightLost kg', _orange),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      // Submit for Facebook Champion Selection
+                      AppBounceAnimation(
+                        onTap: isSubmitting
+                            ? null
+                            : () async {
+                                setModalState(() => isSubmitting = true);
+                                final api = ApiService();
+                                final res = await api.submitCompetitionEntry(
+                                  beforePhotoUrl: beforeUrl,
+                                  afterPhotoUrl: afterUrl,
+                                  strengthIncreasePercent:
+                                      (strengthInc as num).toDouble(),
+                                  volumeIncreasePercent:
+                                      (volumeInc as num).toDouble(),
+                                  weightLost: (weightLost as num).toDouble(),
+                                  gender: 'User',
+                                );
+                                setModalState(() => isSubmitting = false);
+                                if (context.mounted) {
+                                  Navigator.pop(dialogContext);
+                                  String msg =
+                                      'Submitted for Best-U Facebook Champions! 🏆';
+                                  try {
+                                    final decoded = jsonDecode(res.body);
+                                    if (decoded is Map &&
+                                        decoded['message'] != null) {
+                                      msg = decoded['message'].toString();
+                                    }
+                                  } catch (_) {}
+                                  AppSnackBar.show(
+                                    context,
+                                    msg,
+                                    type: res.statusCode == 200
+                                        ? AppSnackType.success
+                                        : AppSnackType.error,
+                                  );
+                                }
+                              },
+                        child: Container(
+                          width: double.infinity,
+                          height: 52,
+                          decoration: BoxDecoration(
+                            color: AppColors.primary,
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Center(
+                            child: isSubmitting
+                                ? const SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.black,
+                                    ),
+                                  )
+                                : const Text(
+                                    'Submit for Facebook Champion Selection',
+                                    style: TextStyle(
+                                      fontFamily: 'Outfit',
+                                      color: Colors.black,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      TextButton(
+                        onPressed: () => Navigator.pop(dialogContext),
+                        child: const Text(
+                          'Close',
+                          style: TextStyle(
+                            fontFamily: 'Outfit',
+                            color: Colors.white54,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _reportMetricRow(String label, String value, Color valueColor) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            fontFamily: 'Outfit',
+            color: Colors.white70,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        Text(
+          value,
+          style: TextStyle(
+            fontFamily: 'Outfit',
+            color: valueColor,
+            fontSize: 15,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+      ],
     );
   }
 
@@ -516,7 +734,7 @@ class _ProgressScreenState extends State<ProgressScreen>
         await api.uploadAfterPhoto(file);
       }
       if (mounted) {
-        _fetchData();
+        _fetchData(forceRefresh: true);
         AppSnackBar.show(
           context,
           isBefore ? 'Starting photo saved! 📸' : 'After photo saved! 🔥',
@@ -526,20 +744,22 @@ class _ProgressScreenState extends State<ProgressScreen>
     }
   }
 
+  String _signedValue(num value) => '${value >= 0 ? '+' : ''}$value';
+
   Widget _buildKpiRow() {
     return Row(
       children: [
         _buildKpiCard(
-          icon: Icons.local_fire_department_outlined,
-          label: 'Workout\nMinutes',
-          value: '${_summary?['totalWorkoutMinutes'] ?? 0}',
-          trend: '+${_summary?['workoutIncreasePercent'] ?? 0}d',
+          icon: Icons.fitness_center_rounded,
+          label: 'Strength\nIncrease',
+          value: _signedValue(_summary?['strengthIncreasePercent'] ?? 0),
+          unit: '%',
           iconColor: AppColors.primary,
         ),
         const SizedBox(width: 14),
         _buildKpiCard(
-          icon: Icons.trending_up_rounded,
-          label: 'Weight',
+          icon: Icons.trending_down_rounded,
+          label: 'Weight\nLost',
           value: '${_summary?['weightLost'] ?? 0}',
           unit: 'kg',
           iconColor: _green,
@@ -662,28 +882,6 @@ class _ProgressScreenState extends State<ProgressScreen>
               progress: _graphAnimation.value,
             ),
             child: const SizedBox.expand(),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildWeeklyWorkoutsCard() {
-    return AnimatedBuilder(
-      animation: _graphAnimation,
-      builder: (context, _) {
-        return _buildChartCard(
-          title: 'Weekly Workouts',
-          trailing:
-              '${_summary?['completedThisWeek'] ?? 0}/${_summary?['totalThisWeek'] ?? 0}',
-          trailingColor: _green,
-          height: 172,
-          child: _BarChart(
-            items: _weeklyWorkouts,
-            color: _orange,
-            maxBarHeight: 58,
-            progress: _graphAnimation.value,
-            maxValue: 24.0,
           ),
         );
       },
@@ -846,15 +1044,16 @@ class _ProgressScreenState extends State<ProgressScreen>
               child: Column(
                 children: [
                   _buildMetricCard(
-                    icon: Icons.local_fire_department_outlined,
-                    value: _formatNumber(_summary?['totalCalories'] ?? 0),
-                    label: 'Kcal burn',
+                    icon: Icons.trending_up_rounded,
+                    value: '+${_summary?['volumeIncreasePercent'] ?? 0}%',
+                    label: 'Set Volume Gain',
                   ),
                   const SizedBox(height: 12),
                   _buildMetricCard(
-                    icon: Icons.monitor_heart_outlined,
-                    value: '${_summary?['avgTime'] ?? 0} min',
-                    label: 'Avg time',
+                    icon: Icons.layers_outlined,
+                    value:
+                        '${_formatNumber(_summary?['totalVolumeKg'] ?? 0)} kg',
+                    label: 'Total Volume Lifted',
                   ),
                 ],
               ),
@@ -1158,6 +1357,124 @@ class _ProgressScreenState extends State<ProgressScreen>
     );
   }
 
+  /// Strength Increase card — shows % increase per exercise from first set 2
+  /// to the latest set 2. Personal-best records are shown separately above.
+  Widget _buildStrengthIncreaseCard() {
+    // Filter personal bests that have both a first and best weight for % calc
+    final exercisesWithIncrease = _personalBests.where((pb) {
+      return (pb['increasePercent'] as num? ?? 0) > 0;
+    }).toList();
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
+      decoration: _cardDecoration(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.trending_up_rounded,
+                  color: AppColors.primary, size: 20),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Strength Increase',
+                  style: TextStyle(
+                    fontFamily: 'Outfit',
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (exercisesWithIncrease.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Center(
+                child: Text(
+                  'Keep training! Your strength increases will appear here.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontFamily: 'Outfit',
+                    color: Colors.white.withValues(alpha: 0.4),
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+            )
+          else
+            ...exercisesWithIncrease.map((pb) {
+              final exerciseName = pb['exercise']?.toString() ?? '';
+              final firstW = (pb['firstWeight'] as num?)?.toDouble() ?? 0.0;
+              final latestW = (pb['latestWeight'] as num?)?.toDouble() ??
+                  (pb['rawWeight'] as num?)?.toDouble() ??
+                  0.0;
+              final firstR = (pb['firstReps'] as num?)?.toInt() ?? 0;
+              final latestR = (pb['latestReps'] as num?)?.toInt() ??
+                  (pb['rawReps'] as num?)?.toInt() ??
+                  0;
+
+              double increasePercent = 0;
+              String summaryText;
+
+              if (latestW > 0 && firstW > 0) {
+                // Weighted progress uses the shared estimated 1RM metric.
+                increasePercent =
+                    (pb['increasePercent'] as num?)?.toDouble() ?? 0;
+                final fwStr = firstW.truncateToDouble() == firstW
+                    ? firstW.toInt().toString()
+                    : firstW.toStringAsFixed(1);
+                final lwStr = latestW.truncateToDouble() == latestW
+                    ? latestW.toInt().toString()
+                    : latestW.toStringAsFixed(1);
+                summaryText =
+                    '$exerciseName start $firstR x ${fwStr}kg. Latest $latestR x ${lwStr}kg.';
+              } else {
+                // Reps-based increase
+                increasePercent =
+                    (pb['increasePercent'] as num?)?.toDouble() ?? 0;
+                summaryText =
+                    '$exerciseName start $firstR ${exerciseName.toLowerCase().contains('plank') ? 'seconds' : 'reps'}. Latest $latestR ${exerciseName.toLowerCase().contains('plank') ? 'seconds' : 'reps'}.';
+              }
+
+              final pctStr = increasePercent.toStringAsFixed(0);
+
+              return Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withValues(alpha: 0.07),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                      color: AppColors.primary.withValues(alpha: 0.18)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$summaryText $pctStr% increase! Well done! 💪',
+                      style: const TextStyle(
+                        fontFamily: 'Outfit',
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+
   BoxDecoration _cardDecoration({double radius = 14}) {
     return BoxDecoration(
       color: _card,
@@ -1193,77 +1510,6 @@ class _ProgressScreenState extends State<ProgressScreen>
     final formatted =
         number.toStringAsFixed(number.truncateToDouble() == number ? 0 : 1);
     return number > 0 ? '+$formatted' : formatted;
-  }
-}
-
-class _BarChart extends StatelessWidget {
-  const _BarChart({
-    required this.items,
-    required this.color,
-    required this.maxBarHeight,
-    required this.progress,
-    this.maxValue,
-  });
-
-  final List<Map<String, dynamic>> items;
-  final Color color;
-  final double maxBarHeight;
-  final double progress;
-  final double? maxValue;
-
-  @override
-  Widget build(BuildContext context) {
-    final values =
-        items.map((item) => (item['value'] as num?)?.toDouble() ?? 0).toList();
-    final double computedMaxValue =
-        maxValue ?? values.fold<double>(1, (max, v) => v > max ? v : max);
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      mainAxisAlignment: MainAxisAlignment.spaceAround,
-      children: items.map((item) {
-        final value = ((item['value'] as num?)?.toDouble() ?? 0);
-        final isDone = (item['done'] as bool?) ?? value > 0;
-
-        // Done bars animate to real height; empty bars show a tiny dim stub
-        final double barHeight = isDone
-            ? (value / computedMaxValue * maxBarHeight * progress)
-                .clamp(4.0, maxBarHeight)
-            : 4.0;
-
-        final Color barColor = isDone ? color : color.withValues(alpha: 0.15);
-
-        return Expanded(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              Container(
-                width: 40,
-                height: barHeight,
-                decoration: BoxDecoration(
-                  color: barColor,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(4),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                item['day']?.toString() ?? '',
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: 'Outfit',
-                  color: isDone
-                      ? _ProgressScreenState._muted
-                      : _ProgressScreenState._muted.withValues(alpha: 0.4),
-                  fontSize: 10,
-                ),
-              ),
-            ],
-          ),
-        );
-      }).toList(),
-    );
   }
 }
 

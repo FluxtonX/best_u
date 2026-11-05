@@ -1,20 +1,38 @@
 rules_version = '2';
-
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // User profile documents & nested subcollections (verificationRequest, progress, etc.)
-    match /users/{userId} {
-      allow read, write: if request.auth != null;
-      
-      match /{document=**} {
-        allow read, write: if request.auth != null;
+    function owner(uid) { return request.auth != null && request.auth.uid == uid; }
+    function admin() { return request.auth != null && request.auth.token.get('admin', false) == true; }
+    function protectedFields() {
+      return ['role', 'isAdmin', 'isSubscribed', 'subscriptionStatus', 'selectedPriceId',
+              'paymentProcessed', 'reviewNote', 'reviewedBy', 'reviewedAt'];
+    }
+    match /users/{uid} {
+      allow read: if owner(uid) || admin();
+      allow create: if admin() || (owner(uid)
+        && !request.resource.data.keys().hasAny(protectedFields())
+        && request.resource.data.get('verificationStatus', 'none') in ['none', 'pending']);
+      allow update: if admin() || (owner(uid)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(protectedFields())
+        && (request.resource.data.get('verificationStatus', 'none') == resource.data.get('verificationStatus', 'none')
+          || (resource.data.get('verificationStatus', 'none') in ['none', 'unverified', 'rejected']
+              && request.resource.data.get('verificationStatus', 'none') == 'pending')));
+      allow delete: if owner(uid) || admin();
+      match /entitlements/{id} {
+        allow read: if owner(uid) || admin();
+        allow write: if admin();
+      }
+      match /redemptions/{id} {
+        allow read: if owner(uid) || admin();
+        allow write: if false;
+      }
+      match /{collection}/{document=**} {
+        allow read, write: if collection in ['progress', 'exerciseLogs', 'workoutCompletions',
+          'weightLogs', 'notifications', 'nutrition', 'strengthLevels', 'verificationRequest',
+          'competitionEntries'] && (owner(uid) || admin());
       }
     }
-
-    // Default rule for all other documents
-    match /{document=**} {
-      allow read, write: if request.auth != null;
-    }
+    match /promotionConfigs/{id} { allow read, write: if admin(); }
+    match /{document=**} { allow read, write: if admin(); }
   }
 }

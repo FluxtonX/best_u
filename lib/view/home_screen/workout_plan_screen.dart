@@ -159,7 +159,7 @@ class _WorkoutPlanScreenState extends State<WorkoutPlanScreen> {
                   'status': '0/3 workouts',
                   'isCompleted': index == 0,
                   'isCurrent': index == 1,
-                  'isLocked': index > 1,
+                  'isLocked': index >= 4,
                   'days': [
                     {
                       'title': 'Day 1 - Chest & Triceps',
@@ -502,49 +502,67 @@ class _WorkoutPlanScreenState extends State<WorkoutPlanScreen> {
         ),
         subtitle: Row(
           children: [
-            Text(
-              status,
-              style: TextStyle(
-                fontFamily: 'Outfit',
-                color: AppColors.white.withValues(alpha: 0.45),
-                fontSize: 13,
+            Expanded(
+              child: Text(
+                status,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: 'Outfit',
+                  color: AppColors.white.withValues(alpha: 0.45),
+                  fontSize: 13,
+                ),
               ),
             ),
             if (isCurrent) ...[
               const SizedBox(width: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: AppColors.primary.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: const Text(
-                  'CURRENT WEEK',
-                  style: TextStyle(
-                    fontFamily: 'Outfit',
-                    color: AppColors.primary,
-                    fontSize: 9,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.5,
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: const Text(
+                      'CURRENT WEEK',
+                      style: TextStyle(
+                        fontFamily: 'Outfit',
+                        color: AppColors.primary,
+                        fontSize: 9,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
                   ),
                 ),
               ),
             ] else if (isCompleted) ...[
               const SizedBox(width: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: Colors.green.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: const Text(
-                  'COMPLETED',
-                  style: TextStyle(
-                    fontFamily: 'Outfit',
-                    color: Colors.green,
-                    fontSize: 9,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.5,
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.green.withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: const Text(
+                      'COMPLETED',
+                      style: TextStyle(
+                        fontFamily: 'Outfit',
+                        color: Colors.green,
+                        fontSize: 9,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -608,8 +626,13 @@ class _WorkoutPlanScreenState extends State<WorkoutPlanScreen> {
 
     return GestureDetector(
       onTap: () async {
+        final match = RegExp(r'w(\d+)').firstMatch(workoutId ?? '');
+        final weekNum =
+            match != null ? int.tryParse(match.group(1) ?? '') : null;
+
         final hasAccess = await ProAccessModal.checkAccess(
           context,
+          weekNumber: weekNum,
           featureName: '$day - $type',
         );
         if (!hasAccess || !context.mounted) return;

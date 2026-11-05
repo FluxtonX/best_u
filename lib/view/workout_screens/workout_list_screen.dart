@@ -6,6 +6,7 @@ import 'package:best_u/view/widgets/app_bounce_animation.dart';
 import 'package:best_u/view/widgets/pro_access_modal.dart';
 import 'package:best_u/view/workout_screens/exercise_session_screen.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class WorkoutListScreen extends StatefulWidget {
   final String? workoutId;
@@ -59,7 +60,6 @@ class _WorkoutListScreenState extends State<WorkoutListScreen>
 
   // Count-up (set after data loads)
   Animation<int>? _exerciseCount;
-  Animation<int>? _minuteCount;
   Animation<int>? _setsCount;
 
   bool _animationsReady = false;
@@ -150,8 +150,6 @@ class _WorkoutListScreenState extends State<WorkoutListScreen>
 
   void _buildCountAnimations(int exercises, int minutes, int sets) {
     _exerciseCount = IntTween(begin: 0, end: exercises)
-        .animate(CurvedAnimation(parent: _countCtrl, curve: Curves.easeOut));
-    _minuteCount = IntTween(begin: 0, end: minutes)
         .animate(CurvedAnimation(parent: _countCtrl, curve: Curves.easeOut));
     _setsCount = IntTween(begin: 0, end: sets)
         .animate(CurvedAnimation(parent: _countCtrl, curve: Curves.easeOut));
@@ -322,9 +320,6 @@ class _WorkoutListScreenState extends State<WorkoutListScreen>
         _workout?['name'] ?? _workout?['title'] ?? 'Workout';
     final String dayInfo =
         _workout?['day'] != null ? 'DAY ${_workout!['day']}' : 'TODAY';
-    final int durationMinutes = _workout?['durationMinutes'] ??
-        _workout?['estimatedDurationMinutes'] ??
-        0;
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -395,10 +390,6 @@ class _WorkoutListScreenState extends State<WorkoutListScreen>
                               _buildSummaryStat(
                                   '${_exerciseCount?.value ?? exercises.length}',
                                   'Exercises'),
-                              _buildVerticalDivider(),
-                              _buildSummaryStat(
-                                  '${_minuteCount?.value ?? durationMinutes}',
-                                  'Minutes'),
                               _buildVerticalDivider(),
                               _buildSummaryStat(
                                   '${_setsCount?.value ?? _getTotalSets(exercises)}',
@@ -580,8 +571,14 @@ class _WorkoutListScreenState extends State<WorkoutListScreen>
                 padding: const EdgeInsets.all(24),
                 child: AppBounceAnimation(
                   onTap: () async {
+                    final weekNum = (_workout?['weekNumber'] as int?) ??
+                        int.tryParse(RegExp(r'w(\d+)')
+                                .firstMatch(widget.workoutId ?? '')
+                                ?.group(1) ??
+                            '');
                     final hasAccess = await ProAccessModal.checkAccess(
                       context,
+                      weekNumber: weekNum,
                       featureName: _workout?['name'] ?? 'Workout Session',
                     );
                     if (!hasAccess || !context.mounted) return;
@@ -646,6 +643,8 @@ class _WorkoutListScreenState extends State<WorkoutListScreen>
                           await apiService
                               .abandonWorkoutSession(docId.toString());
                         }
+                        final prefs = await SharedPreferences.getInstance();
+                        await prefs.remove('workout_session_$workoutId');
                       }
 
                       if (!context.mounted) return;
@@ -655,6 +654,8 @@ class _WorkoutListScreenState extends State<WorkoutListScreen>
                             builder: (context) => ExerciseSessionScreen(
                                   exercises: exercises,
                                   workoutId: workoutId,
+                                  weekNumber: (_workout?['weekNumber'] as num?)
+                                      ?.toInt(),
                                   resumeExerciseIndex: resume == true
                                       ? ((saved['currentExerciseIndex'] ??
                                               saved['exerciseIndex']) as num?)
@@ -674,6 +675,8 @@ class _WorkoutListScreenState extends State<WorkoutListScreen>
                             builder: (context) => ExerciseSessionScreen(
                                   exercises: exercises,
                                   workoutId: workoutId,
+                                  weekNumber: (_workout?['weekNumber'] as num?)
+                                      ?.toInt(),
                                 )),
                       );
                     }

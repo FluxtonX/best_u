@@ -1,3 +1,4 @@
+import 'package:best_u/services/notification_service.dart';
 import 'package:best_u/constant/app_theme_color.dart';
 import 'package:best_u/view/home_screen/dashboard_screen.dart';
 import 'package:best_u/view/home_screen/profile_screen.dart';
@@ -27,6 +28,8 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
   void initState() {
     super.initState();
     MainHomeScreen.onSwitchToNutrition = switchToNutrition;
+    NotificationService.instance.nutritionPayload.addListener(_openNutritionNotification);
+    if (NotificationService.instance.nutritionPayload.value != null) _currentIndex = 2;
   }
 
   @override
@@ -34,7 +37,14 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     if (MainHomeScreen.onSwitchToNutrition == switchToNutrition) {
       MainHomeScreen.onSwitchToNutrition = null;
     }
+    NotificationService.instance.nutritionPayload.removeListener(_openNutritionNotification);
     super.dispose();
+  }
+
+  void _openNutritionNotification() {
+    if (mounted && NotificationService.instance.nutritionPayload.value != null) {
+      switchToNutrition();
+    }
   }
 
   /// Switch bottom-nav to the Nutrition tab (index 2).
@@ -52,7 +62,10 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.background,
-      body: _screens[_currentIndex],
+      body: IndexedStack(
+        index: _currentIndex,
+        children: _screens,
+      ),
       bottomNavigationBar: SafeArea(
         top: false,
         child: Container(
@@ -71,7 +84,9 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
               _BottomNavItem(
                 iconBuilder: (isSelected) => Icon(
                   Icons.home_outlined,
-                  color: isSelected ? const Color(0xFFF2B84B) : const Color(0xFF805F25),
+                  color: isSelected
+                      ? const Color(0xFFF2B84B)
+                      : const Color(0xFF805F25),
                   size: 25,
                 ),
                 label: 'Home',
@@ -81,7 +96,9 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
               _BottomNavItem(
                 iconBuilder: (isSelected) => Icon(
                   Icons.calendar_month_outlined,
-                  color: isSelected ? const Color(0xFFF2B84B) : const Color(0xFF805F25),
+                  color: isSelected
+                      ? const Color(0xFFF2B84B)
+                      : const Color(0xFF805F25),
                   size: 25,
                 ),
                 label: 'Program',
@@ -94,7 +111,9 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
                   width: 22,
                   height: 22,
                   colorFilter: ColorFilter.mode(
-                    isSelected ? const Color(0xFFF2B84B) : const Color(0xFF805F25),
+                    isSelected
+                        ? const Color(0xFFF2B84B)
+                        : const Color(0xFF805F25),
                     BlendMode.srcIn,
                   ),
                 ),
@@ -105,7 +124,9 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
               _BottomNavItem(
                 iconBuilder: (isSelected) => Icon(
                   Icons.trending_up_rounded,
-                  color: isSelected ? const Color(0xFFF2B84B) : const Color(0xFF805F25),
+                  color: isSelected
+                      ? const Color(0xFFF2B84B)
+                      : const Color(0xFF805F25),
                   size: 24,
                 ),
                 label: 'Progress',
@@ -115,7 +136,9 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
               _BottomNavItem(
                 iconBuilder: (isSelected) => Icon(
                   Icons.person_outline_rounded,
-                  color: isSelected ? const Color(0xFFF2B84B) : const Color(0xFF805F25),
+                  color: isSelected
+                      ? const Color(0xFFF2B84B)
+                      : const Color(0xFF805F25),
                   size: 25,
                 ),
                 label: 'Profile',
@@ -145,7 +168,8 @@ class _BottomNavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = isSelected ? const Color(0xFFF2B84B) : const Color(0xFF805F25);
+    final color =
+        isSelected ? const Color(0xFFF2B84B) : const Color(0xFF805F25);
 
     return Expanded(
       child: InkWell(

@@ -16,6 +16,7 @@ class WorkoutCompleteScreen extends StatefulWidget {
   final int personalBests;
   final Map<String, String> improvements;
   final String workoutId;
+  final bool isCleanSweep;
 
   const WorkoutCompleteScreen({
     super.key,
@@ -24,6 +25,7 @@ class WorkoutCompleteScreen extends StatefulWidget {
     this.personalBests = 0,
     this.improvements = const {},
     this.workoutId = '',
+    this.isCleanSweep = false,
   });
 
   @override
@@ -72,7 +74,6 @@ class _WorkoutCompleteScreenState extends State<WorkoutCompleteScreen>
   // ─── Count-up ─────────────────────────────────────────────────
   late final Animation<int> _exerciseCount;
   late final Animation<int> _personalBestsCount;
-  late final Animation<int> _durationCount;
 
   @override
   void initState() {
@@ -194,8 +195,7 @@ class _WorkoutCompleteScreenState extends State<WorkoutCompleteScreen>
         .animate(CurvedAnimation(parent: _countCtrl, curve: Curves.easeOut));
     _personalBestsCount = IntTween(begin: 0, end: widget.personalBests)
         .animate(CurvedAnimation(parent: _countCtrl, curve: Curves.easeOut));
-    _durationCount = IntTween(begin: 0, end: widget.durationMinutes)
-        .animate(CurvedAnimation(parent: _countCtrl, curve: Curves.easeOut));
+
 
     _runSequence();
     _checkWeeklyWeightTrigger();
@@ -320,7 +320,7 @@ class _WorkoutCompleteScreenState extends State<WorkoutCompleteScreen>
                         position: _headerSlide,
                         child: const Column(
                           children: [
-                            const Text(
+                            Text(
                               'Workout Complete!',
                               textAlign: TextAlign.center,
                               style: TextStyle(
@@ -330,8 +330,8 @@ class _WorkoutCompleteScreenState extends State<WorkoutCompleteScreen>
                                 fontWeight: FontWeight.w900,
                               ),
                             ),
-                            const SizedBox(height: 12),
-                            const Text(
+                            SizedBox(height: 12),
+                            Text(
                               'Outstanding effort today!',
                               style: TextStyle(
                                 fontFamily: 'Outfit',
@@ -372,17 +372,6 @@ class _WorkoutCompleteScreenState extends State<WorkoutCompleteScreen>
                       ),
                     ),
                     const SizedBox(height: 10),
-                    _animatedCard(
-                      index: 2,
-                      child: AnimatedBuilder(
-                        animation: _durationCount,
-                        builder: (_, __) => _buildSummaryTile(
-                          icon: Icons.schedule_rounded,
-                          label: 'Workout Duration',
-                          value: '${_durationCount.value} min',
-                        ),
-                      ),
-                    ),
                     const SizedBox(height: 16),
 
                     // ── Progress card ───────────────────────────────
@@ -430,7 +419,7 @@ class _WorkoutCompleteScreenState extends State<WorkoutCompleteScreen>
                       Navigator.pushAndRemoveUntil(
                         context,
                         MaterialPageRoute(
-                          builder: (context) => MainHomeScreen(),
+                          builder: (context) => const MainHomeScreen(),
                         ),
                         (route) => false,
                       );

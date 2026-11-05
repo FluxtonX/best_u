@@ -1,3 +1,4 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -34,7 +35,13 @@ enum NutritionMilestone {
 /// The screen creates one instance, subscribes [onMilestone] to show popups,
 /// and calls the action methods from button handlers.
 /// All persistent state is stored in Firestore via [NutritionRepository].
-class NutritionViewModel extends ChangeNotifier {
+class NutritionViewModel extends ChangeNotifier with WidgetsBindingObserver {
+  bool _disposed = false;
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
   // ── Dependencies ────────────────────────────────────────────────────────
   final NutritionRepository _repo;
   final ApiService _api;
@@ -53,7 +60,9 @@ class NutritionViewModel extends ChangeNotifier {
   FastingSession? get activeSession {
     final sessionForLevel = _todaySessions[_selectedLevel];
     if (sessionForLevel != null) return sessionForLevel;
-    if (_activeSession != null && _activeSession!.level == _selectedLevel) {
+    if (_activeSession != null &&
+        _activeSession!.level == _selectedLevel &&
+        (!_activeSession!.hasEnded || _belongsToToday(_activeSession!))) {
       return _activeSession;
     }
     return null;
@@ -302,8 +311,7 @@ class NutritionViewModel extends ChangeNotifier {
     if (s == null) return 0;
     final now = DateTime.now();
     if (now.isBefore(s.startedAt)) return 0;
-    final end =
-        (s.status == 'completed' || s.dayComplete) ? (s.endedAt ?? now) : now;
+    final end = s.endedAt ?? s.pausedAt ?? now;
     final elapsed = end.difference(s.startedAt).inSeconds;
     return elapsed >= 0 ? elapsed : 0;
   }
@@ -312,7 +320,7 @@ class NutritionViewModel extends ChangeNotifier {
   int get remainingSeconds {
     final s = activeSession;
     if (s == null) return totalTargetSeconds;
-    if (s.status == 'completed' || s.dayComplete) return 0;
+    if (s.goalAchieved) return 0;
     final total = totalTargetSeconds;
     final elapsed = elapsedSeconds;
     final rem = total - elapsed;
@@ -323,7 +331,7 @@ class NutritionViewModel extends ChangeNotifier {
   double get fastProgress {
     final s = activeSession;
     if (s == null) return 0.0;
-    if (s.status == 'completed' || s.dayComplete) return 1.0;
+    if (s.goalAchieved) return 1.0;
     final total = totalTargetSeconds;
     if (total <= 0) return 0.0;
     return (elapsedSeconds / total).clamp(0.0, 1.0);
@@ -334,7 +342,7 @@ class NutritionViewModel extends ChangeNotifier {
   int get fastPercent {
     final s = activeSession;
     if (s == null) return 0;
-    if (s.status == 'completed' || s.dayComplete) return 100;
+    if (s.goalAchieved) return 100;
     final total = totalTargetSeconds;
     if (total <= 0) return 0;
     final double pct = (elapsedSeconds / total) * 100;
@@ -344,7 +352,7 @@ class NutritionViewModel extends ChangeNotifier {
   bool isLevelCompletedToday(int level) {
     final s = _todaySessions[level];
     if (s == null) return false;
-    return s.dayComplete || s.status == 'completed';
+    return s.goalAchieved;
   }
 
   String get formattedElapsedTime {
@@ -359,7 +367,7 @@ class NutritionViewModel extends ChangeNotifier {
     if (isTodayCompleted) return 'Goal Reached ✓';
     final s = activeSession;
     if (s == null) return 'Ready to start';
-    if (s.status == 'completed' || s.dayComplete) return 'Completed';
+    if (s.hasEnded) return 'Fast ended early';
     final sec = remainingSeconds;
     if (sec <= 0) return 'Goal Reached! 🏆';
     final h = (sec ~/ 3600).toString().padLeft(2, '0');
@@ -379,6 +387,77 @@ class NutritionViewModel extends ChangeNotifier {
 
   // ── Internals ─────────────────────────────────────────────────────────────
   Timer? _ticker;
+  Timer? _dayWatcher;
+  DateTime _visibleDay = DateUtils.dateOnly(DateTime.now());
+
+  bool _belongsToToday(FastingSession session) =>
+      DateUtils.isSameDay(session.startedAt.toLocal(), DateTime.now());
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _checkDay();
+      _repo.scheduleDailyCheckIns(_selectedLevel);
+    }
+  }
+
+  void _openCheckIn() {
+    final payload = NotificationService.instance.nutritionPayload.value;
+    if (payload == null) return;
+    final parts = payload.split(':');
+    if (parts[0] == 'nutrition-daily' && parts.length == 3) {
+      if (parts[1] != FirebaseAuth.instance.currentUser?.uid) {
+        NotificationService.instance.nutritionPayload.value = null;
+        return;
+      }
+      currentTimelineStep = int.tryParse(parts[2]) ?? 0;
+      resetPrompt();
+      NotificationService.instance.nutritionPayload.value = null;
+      return;
+    }
+    if (parts[0] == 'nutrition-day' && parts.length == 4) {
+      if (parts[1] != FirebaseAuth.instance.currentUser?.uid ||
+          parts[2] != _repo.dayKey(DateTime.now())) {
+        NotificationService.instance.nutritionPayload.value = null;
+        return;
+      }
+      currentTimelineStep = int.tryParse(parts[3]) ?? 0;
+      resetPrompt();
+      NotificationService.instance.nutritionPayload.value = null;
+      return;
+    }
+    if (parts.length != 3) return;
+    FastingSession? matched;
+    for (final session in _todaySessions.values) {
+      if (session.id == parts[1] &&
+          _belongsToToday(session) &&
+          !session.hasEnded) {
+        matched = session;
+      }
+    }
+    if (matched == null) return;
+    _selectedLevel = matched.level;
+    _activeSession = matched;
+    currentTimelineStep = int.tryParse(parts[2]) ?? 0;
+    resetPrompt();
+    NotificationService.instance.nutritionPayload.value = null;
+  }
+
+  Future<void> _checkDay() async {
+    final today = DateUtils.dateOnly(DateTime.now());
+    if (today == _visibleDay) return;
+    _visibleDay = today;
+    _todaySessions.clear();
+    if (_activeSession?.hasEnded == true) _activeSession = null;
+    currentTimelineStep = 0;
+    _showYesNoPrompt = true;
+    _answeredYes = false;
+    _answeredNo = false;
+    _dealAccepted = null;
+    notifyListeners();
+    await loadData();
+  }
+
   StreamSubscription<FastingSession?>? _sessionSub;
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -389,8 +468,12 @@ class NutritionViewModel extends ChangeNotifier {
     required ApiService api,
   })  : _repo = repo,
         _api = api {
+    WidgetsBinding.instance.addObserver(this);
     _sessionSub = _repo.sessionStream.listen(_onSessionUpdate);
+    NotificationService.instance.nutritionPayload.addListener(_openCheckIn);
     loadData();
+    _dayWatcher =
+        Timer.periodic(const Duration(seconds: 1), (_) => _checkDay());
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -398,7 +481,11 @@ class NutritionViewModel extends ChangeNotifier {
   // ─────────────────────────────────────────────────────────────────────────
   @override
   void dispose() {
+    _disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
     _ticker?.cancel();
+    _dayWatcher?.cancel();
+    NotificationService.instance.nutritionPayload.removeListener(_openCheckIn);
     _sessionSub?.cancel();
     super.dispose();
   }
@@ -419,6 +506,19 @@ class NutritionViewModel extends ChangeNotifier {
       _analytics = await _repo.getNutritionAnalytics();
       _coachMessage = await _repo.generateCoachMessage();
       _selectedLevel = await _repo.getSavedLevel();
+      try {
+        await _repo.scheduleDailyCheckIns(_selectedLevel);
+      } catch (error) {
+        debugPrint('Could not schedule nutrition reminders: $error');
+      }
+      final daily = await _repo.todayAnswers();
+      final answers = daily['answers'];
+      if (answers is Map && answers['$currentTimelineStep'] is Map) {
+        final eaten = answers['$currentTimelineStep']['eaten'] == true;
+        _answeredYes = eaten;
+        _answeredNo = !eaten;
+        _showYesNoPrompt = false;
+      }
 
       final todaySessions = await _repo.getTodaySessions();
       _todaySessions.clear();
@@ -426,7 +526,7 @@ class NutritionViewModel extends ChangeNotifier {
         _todaySessions[s.level] = s;
       }
 
-      if (_activeSession != null) {
+      if (_activeSession != null && _belongsToToday(_activeSession!)) {
         _todaySessions[_activeSession!.level] = _activeSession!;
         await _loadMilestoneFlags(_activeSession!.id);
         _syncYesNoState();
@@ -436,6 +536,7 @@ class NutritionViewModel extends ChangeNotifier {
     }
 
     _isLoading = false;
+    _openCheckIn();
     notifyListeners();
   }
 
@@ -491,7 +592,7 @@ class NutritionViewModel extends ChangeNotifier {
   // ─────────────────────────────────────────────────────────────────────────
   void _onSessionUpdate(FastingSession? session) {
     _activeSession = session;
-    if (session != null) {
+    if (session != null && _belongsToToday(session)) {
       _todaySessions[session.level] = session;
       _syncYesNoState();
     }
@@ -517,8 +618,12 @@ class NutritionViewModel extends ChangeNotifier {
   // ─────────────────────────────────────────────────────────────────────────
   Future<void> _checkMilestones() async {
     final session = _activeSession;
-    if (session == null || session.status != 'active') return;
-    final progress = fastProgress;
+    if (session == null ||
+        session.status != 'active' ||
+        session.level != _selectedLevel) {
+      return;
+    }
+    final progress = session.progressPct();
 
     // 25 % — milestone tracked
     if (progress >= 0.25 && !_ach25Shown) {
@@ -553,7 +658,7 @@ class NutritionViewModel extends ChangeNotifier {
   bool get isTodayCompleted => isLevelCompletedToday(_selectedLevel);
 
   Future<void> handleMainButton() async {
-    if (isTodayCompleted) return;
+    if (isTodayCompleted || activeSession?.hasEnded == true) return;
     final session = activeSession; // level-matched
     if (session == null || session.status == 'completed') {
       await startFast();
@@ -616,27 +721,18 @@ class NutritionViewModel extends ChangeNotifier {
 
   Future<void> completeFast() async {
     final session = activeSession; // level-matched guard
-    if (session == null) return;
+    if (session == null || session.hasEnded || session.status != 'active') {
+      return;
+    }
     try {
-      final now = DateTime.now();
-      await _repo.completeSession(session.id);
-      _todaySessions[_selectedLevel] = FastingSession(
-        id: session.id,
-        startedAt: session.startedAt,
-        endsAt: session.endsAt,
-        endedAt: now,
-        status: 'completed',
-        dayComplete: true,
-        level: session.level,
-        mealLogged: session.mealLogged,
-        remindersFired: session.remindersFired,
-        yesNoResponse: session.yesNoResponse,
-        meta: session.meta,
-      );
+      final persisted = await _repo.completeSession(session.id);
+      if (persisted == null) return;
+      final achieved = persisted.goalAchieved;
+      _todaySessions[_selectedLevel] = persisted;
       _activeSession = null;
       _ticker?.cancel();
       notifyListeners();
-      await onFastCompletedForLevel();
+      if (achieved) await onFastCompletedForLevel();
       await loadData();
     } catch (e) {
       debugPrint('NutritionViewModel.completeFast error: $e');
@@ -682,6 +778,7 @@ class NutritionViewModel extends ChangeNotifier {
   // ─────────────────────────────────────────────────────────────────────────
 
   Future<void> answerYes() async {
+    await _repo.saveCheckIn(currentTimelineStep, true);
     _answeredYes = true;
     _answeredNo = false;
     _showYesNoPrompt = false;
@@ -690,10 +787,56 @@ class NutritionViewModel extends ChangeNotifier {
     if (_activeSession != null) {
       await _repo.saveYesNoResponse(
           _activeSession!.id, 'yes_step_$currentTimelineStep');
+      await completeFast();
+    }
+  }
+
+  /// Saves the first 8am answer together with the morning weight check.
+  /// Returns the baseline/comparison data used by the UI result message.
+  Future<Map<String, dynamic>?> answerMorningCheck({
+    required bool eaten,
+    required double weight,
+  }) async {
+    if (currentTimelineStep != 0) return null;
+
+    try {
+      await _repo.saveCheckIn(currentTimelineStep, eaten);
+      _answeredYes = eaten;
+      _answeredNo = !eaten;
+      _showYesNoPrompt = false;
+      _dealAccepted = null;
+
+      final response = await _api.recordMorningWeight(weight);
+      final decoded = json.decode(response.body);
+      if (response.statusCode >= 400 ||
+          decoded is! Map ||
+          decoded['data'] is! Map) {
+        throw Exception(
+            decoded is Map ? decoded['message'] : 'Weight save failed');
+      }
+
+      final result = Map<String, dynamic>.from(decoded['data'] as Map);
+      _profile ??= {};
+      _profile!['weight'] = result['currentWeight'];
+      _profile!['currentWeight'] = result['currentWeight'];
+      _profile!['firstDayWeight'] = result['firstDayWeight'];
+      _profile!['startWeight'] = result['firstDayWeight'];
+      notifyListeners();
+
+      if (_activeSession != null) {
+        await _repo.saveYesNoResponse(_activeSession!.id,
+            '${eaten ? 'yes' : 'no'}_step_$currentTimelineStep');
+        if (eaten) await completeFast();
+      }
+      return result;
+    } catch (e) {
+      debugPrint('NutritionViewModel.answerMorningCheck error: $e');
+      return null;
     }
   }
 
   Future<void> answerNo() async {
+    await _repo.saveCheckIn(currentTimelineStep, false);
     _answeredYes = false;
     _answeredNo = true;
     _showYesNoPrompt = false;
@@ -790,7 +933,7 @@ class NutritionViewModel extends ChangeNotifier {
     final session = _todaySessions[level] ??
         (_activeSession?.level == level ? _activeSession : null);
     if (session != null) {
-      if (session.dayComplete || session.status == 'completed') {
+      if (session.goalAchieved) {
         currentTimelineStep = maxTimelineStep + 1; // Completed for today!
         _showYesNoPrompt = false;
       } else {
@@ -805,6 +948,7 @@ class NutritionViewModel extends ChangeNotifier {
     }
     notifyListeners();
     await _repo.saveLevel(level);
+    await _repo.scheduleDailyCheckIns(level);
   }
 
   Future<void> saveWeightGoal({
@@ -827,9 +971,12 @@ class NutritionViewModel extends ChangeNotifier {
     if (isTodayCompleted) return 'Day Complete ✓ (See You Tomorrow)';
     final session = activeSession; // level-matched
     if (session == null) return 'Start Today';
+    if (session.hasEnded) return 'Fast Ended Early';
     switch (session.status) {
       case 'active':
         return 'End Fast';
+      case 'cancelled':
+        return 'Fast Ended Early';
       case 'paused':
         return 'Resume Fast';
       default:
@@ -844,7 +991,7 @@ class NutritionViewModel extends ChangeNotifier {
   bool get fastEnded {
     final session = activeSession; // level-matched
     if (session == null) return false;
-    return session.status == 'completed' || session.dayComplete;
+    return session.hasEnded;
   }
 
   double get weightProgressFraction {

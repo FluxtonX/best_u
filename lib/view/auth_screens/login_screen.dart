@@ -29,7 +29,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _signIn() async {
     FocusScope.of(context).unfocus();
-    final email = emailController.text.trim();
+    final email = emailController.text.trim().toLowerCase();
     final password = passwordController.text.trim();
 
     if (email.isEmpty) {
@@ -44,7 +44,8 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
 
-    if (!RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$').hasMatch(email)) {
+    if (!RegExp(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$')
+        .hasMatch(email)) {
       AppSnackBar.show(context, 'Please enter a valid email address.',
           type: AppSnackType.warning);
       return;
@@ -61,30 +62,32 @@ class _LoginScreenState extends State<LoginScreen> {
         // Check onboarding status from Firebase profile data.
         final apiService = ApiService();
         final response = await apiService.getProfile();
-        
+
         if (!mounted) return;
 
         if (response.statusCode == 200) {
           final data = jsonDecode(response.body)['data'];
           if (data != null && data['onboardingCompleted'] == true) {
             NotificationService.instance.showWelcomeNotification();
-            Navigator.pushNamedAndRemoveUntil(context, '/home', (route) => false);
+            Navigator.pushNamedAndRemoveUntil(
+                context, '/home', (route) => false);
           } else {
             NotificationService.instance.showWelcomeNotification();
-            Navigator.pushNamedAndRemoveUntil(context, '/registration', (route) => false);
+            Navigator.pushNamedAndRemoveUntil(
+                context, '/registration', (route) => false);
           }
         } else {
           // If profile doesn't exist yet, go to onboarding.
           NotificationService.instance.showWelcomeNotification();
-          Navigator.pushNamedAndRemoveUntil(context, '/registration', (route) => false);
+          Navigator.pushNamedAndRemoveUntil(
+              context, '/registration', (route) => false);
         }
       }
     } catch (e) {
       if (!mounted) return;
       AppSnackBar.show(context, e.toString(), type: AppSnackType.error);
     } finally {
-      if (!mounted) return;
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -102,30 +105,32 @@ class _LoginScreenState extends State<LoginScreen> {
         // Check onboarding status from Firebase profile data.
         final apiService = ApiService();
         final response = await apiService.getProfile();
-        
+
         if (!mounted) return;
 
         if (response.statusCode == 200) {
           final data = jsonDecode(response.body)['data'];
           if (data != null && data['onboardingCompleted'] == true) {
             NotificationService.instance.showWelcomeNotification();
-            Navigator.pushNamedAndRemoveUntil(context, '/home', (route) => false);
+            Navigator.pushNamedAndRemoveUntil(
+                context, '/home', (route) => false);
           } else {
             NotificationService.instance.showWelcomeNotification();
-            Navigator.pushNamedAndRemoveUntil(context, '/registration', (route) => false);
+            Navigator.pushNamedAndRemoveUntil(
+                context, '/registration', (route) => false);
           }
         } else {
           // If profile doesn't exist yet, go to onboarding.
           NotificationService.instance.showWelcomeNotification();
-          Navigator.pushNamedAndRemoveUntil(context, '/registration', (route) => false);
+          Navigator.pushNamedAndRemoveUntil(
+              context, '/registration', (route) => false);
         }
       }
     } catch (e) {
       if (!mounted) return;
       AppSnackBar.show(context, e.toString(), type: AppSnackType.error);
     } finally {
-      if (!mounted) return;
-      setState(() => _isGoogleLoading = false);
+      if (mounted) setState(() => _isGoogleLoading = false);
     }
   }
 
@@ -147,7 +152,8 @@ class _LoginScreenState extends State<LoginScreen> {
               color: AppColors.white.withValues(alpha: 0.05),
             ),
             child: IconButton(
-              icon: const Icon(Icons.chevron_left, color: AppColors.white, size: 28),
+              icon: const Icon(Icons.chevron_left,
+                  color: AppColors.white, size: 28),
               onPressed: () => Navigator.pop(context),
             ),
           ),
@@ -267,7 +273,8 @@ class _LoginScreenState extends State<LoginScreen> {
                     Row(
                       children: [
                         Expanded(
-                            child: Divider(color: AppColors.white.withValues(alpha: 0.1))),
+                            child: Divider(
+                                color: AppColors.white.withValues(alpha: 0.1))),
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 16),
                           child: Text(
@@ -282,7 +289,8 @@ class _LoginScreenState extends State<LoginScreen> {
                           ),
                         ),
                         Expanded(
-                            child: Divider(color: AppColors.white.withValues(alpha: 0.1))),
+                            child: Divider(
+                                color: AppColors.white.withValues(alpha: 0.1))),
                       ],
                     ),
                     const SizedBox(height: 32),

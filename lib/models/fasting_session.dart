@@ -7,7 +7,7 @@ class FastingSession {
   final DateTime? pausedAt;
   final DateTime? endedAt;
   final DateTime? endsAt;
-  final String status; // active | paused | completed | cancelled
+  final String status; // active | paused | completed | stopped_early | cancelled
 
   /// 0 = Beginner (12 h), 1 = Intermediate (16 h), 2 = Elite (20 h)
   final int level;
@@ -41,10 +41,20 @@ class FastingSession {
     this.meta,
   });
 
+  bool get goalAchieved =>
+      status == 'completed' &&
+      endsAt != null &&
+      endedAt != null &&
+      !endedAt!.isBefore(endsAt!);
+
+  bool get hasEnded => endedAt != null || status == 'cancelled';
+
+  Duration get elapsed => (endedAt ?? pausedAt ?? DateTime.now()).difference(startedAt);
+
   // ── Progress ───────────────────────────────────────────────────────────────
 
   double progressPct() {
-    final now = DateTime.now();
+    final now = endedAt ?? pausedAt ?? DateTime.now();
     final end = endsAt ?? endedAt;
     if (end == null) return 0.0;
     final total = end.difference(startedAt).inSeconds;

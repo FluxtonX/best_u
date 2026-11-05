@@ -33,9 +33,7 @@ class _AchievementScreenState extends State<AchievementScreen> {
   void initState() {
     super.initState();
     _playCelebrationEffects();
-    if (widget.nextScreen != null) {
-      _continueTimer = Timer(widget.autoContinueAfter, _continue);
-    }
+    _continueTimer = Timer(widget.autoContinueAfter, _continue);
   }
 
   @override
@@ -115,9 +113,7 @@ class _AchievementScreenState extends State<AchievementScreen> {
                   const Text(
                     '🎺',
                     style: TextStyle(fontSize: 34),
-                  )
-                      .animate(onPlay: (controller) => controller.repeat())
-                      .shake(
+                  ).animate(onPlay: (controller) => controller.repeat()).shake(
                         hz: 2,
                         rotation: 0.04,
                         duration: 900.ms,

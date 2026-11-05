@@ -9,14 +9,22 @@ import 'package:flutter/material.dart';
 /// to submit verification for free complimentary Pro access.
 class ProAccessModal extends StatelessWidget {
   final String? featureName;
+  final int? weekNumber;
 
-  const ProAccessModal({super.key, this.featureName});
+  const ProAccessModal({super.key, this.featureName, this.weekNumber});
 
   /// Centralized helper to check Pro access.
-  /// Returns `true` if user is verified (allowing execution to continue).
-  /// Returns `false` and displays the modal if user is not verified.
-  static Future<bool> checkAccess(BuildContext context,
-      {String? featureName}) async {
+  /// Returns `true` if week is within first 4 free weeks or user is verified.
+  /// Returns `false` and displays the modal if user is not verified and week >= 5.
+  static Future<bool> checkAccess(
+    BuildContext context, {
+    int? weekNumber,
+    String? featureName,
+  }) async {
+    if (weekNumber != null && EntitlementService.isWeekFree(weekNumber)) {
+      return true;
+    }
+
     final entitlement = EntitlementService();
     if (!entitlement.isInitialized) {
       await entitlement.refreshStatus();
@@ -31,7 +39,10 @@ class ProAccessModal extends StatelessWidget {
         context: context,
         backgroundColor: Colors.transparent,
         isScrollControlled: true,
-        builder: (_) => ProAccessModal(featureName: featureName),
+        builder: (_) => ProAccessModal(
+          featureName: featureName,
+          weekNumber: weekNumber,
+        ),
       );
     }
     return false;
@@ -278,7 +289,10 @@ class ProAccessModal extends StatelessWidget {
       case VerificationState.rejected:
         return 'Your verification request was not approved. Please review the feedback and submit your verification again.';
       default:
-        return 'Students and participating gym members can get complimentary access. Submit your ID or membership card for verification.';
+        if (weekNumber != null && weekNumber! >= 5) {
+          return 'Weeks 1–4 are free for everyone. From Week $weekNumber onward, full access is \$10/week, or \$5/week with GOD. Students and COOLHAND users get free access.';
+        }
+        return 'Weeks 1–4 are free for everyone. Upgrade to full access, verify as a student, or use COOLHAND for free access.';
     }
   }
 

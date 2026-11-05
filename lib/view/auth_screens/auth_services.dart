@@ -14,7 +14,7 @@ class AuthService {
       case 'wrong-password':
         return 'Incorrect password. Please verify your password and try again.';
       case 'invalid-credential':
-        return 'Incorrect email or password. Please verify your credentials.';
+        return 'Incorrect email or password, or this account was created using Google Sign-In.';
       case 'email-already-in-use':
         return 'This email address is already registered. Please sign in instead.';
       case 'weak-password':
@@ -25,8 +25,10 @@ class AuthService {
         return 'Too many login attempts. This account has been temporarily locked. Please try again later.';
       case 'user-disabled':
         return 'This account has been disabled. Please contact support.';
+      case 'operation-not-allowed':
+        return 'Email/Password sign-in is disabled in Firebase Auth console. Please enable it in Firebase Console or use Google Sign-In.';
       case 'account-exists-with-different-credential':
-        return 'An account already exists with the same email but different sign-in credentials.';
+        return 'An account already exists with the same email but different sign-in credentials (e.g. Google Sign-In).';
       case 'invalid-verification-code':
         return 'The password reset code is invalid or has expired.';
       default:
@@ -72,14 +74,16 @@ class AuthService {
         return null; // User cancelled the flow
       }
 
-      final GoogleSignInAuthentication googleAuth = await googleUser.authentication;
+      final GoogleSignInAuthentication googleAuth =
+          await googleUser.authentication;
 
       final AuthCredential credential = GoogleAuthProvider.credential(
         accessToken: googleAuth.accessToken,
         idToken: googleAuth.idToken,
       );
 
-      final UserCredential result = await _auth.signInWithCredential(credential);
+      final UserCredential result =
+          await _auth.signInWithCredential(credential);
       return result.user;
     } on FirebaseAuthException catch (e) {
       throw _mapFirebaseError(e);
