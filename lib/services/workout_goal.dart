@@ -1,10 +1,15 @@
 /// Calculates the next goal for a workout set.
 ///
 /// Set 1 is the warm-up and always keeps its plan instruction. Set 2 is the
-/// progressive/heavy set: 3 -> 4 -> 5 -> 6 reps, then suggest the next
-/// available weight level and restart at the bottom of the range. The user
-/// can enter the actual weight available to them, and that entered value is
-/// used by the next workout.
+/// progressive/heavy set: it climbs one rep at a time through the plan's rep
+/// range (e.g. 3 -> 4 -> 5 -> 6), then suggests the next available weight
+/// level and restarts at the bottom of the range. The user can enter the
+/// actual weight available to them, and that entered value is used by the
+/// next workout.
+///
+/// The goal text keeps the plan's wording (weight prescription, hold time,
+/// "each side", ...) and only swaps in the rep count and the entered weight,
+/// so what the user sees always mirrors the workout plan.
 Map<String, dynamic> workoutGoal({
   required Map<String, dynamic> currentSet,
   required Map<String, dynamic>? last,
@@ -29,16 +34,14 @@ Map<String, dynamic> workoutGoal({
     };
   }
 
-  final range = _repRange(currentSet, weekNumber: weekNumber);
-  final defaultDisplay = range == null
-      ? _planInstruction(currentSet)
-      : '${range.min}-${range.max} reps';
+  final range = _repRange(currentSet);
+  final planInstruction = _planInstruction(currentSet);
 
   if (last == null) {
     return {
       'reps': null,
       'weight': null,
-      'displayText': defaultDisplay,
+      'displayText': planInstruction,
       'isOverload': false,
     };
   }
@@ -62,7 +65,7 @@ Map<String, dynamic> workoutGoal({
   final hasWeek8Result = last['week8Reps'] != null;
   final week8Progression = weekNumber == 8 &&
       !hasWeek8Result &&
-      week5Reps >= 10 &&
+      week5Reps >= maxReps &&
       (week5Weight > 0 || lastWeight > 0);
 
   if (hasWeight &&
@@ -79,20 +82,67 @@ Map<String, dynamic> workoutGoal({
     return {
       'reps': goalReps,
       'weight': goalWeight,
-      'displayText': '$goalReps reps x ${_formatWeight(goalWeight)}kg',
+      'displayText': _workingSetText(
+        planInstruction,
+        reps: goalReps,
+        weight: goalWeight,
+        isTimed: isTimed,
+      ),
       'isOverload': true,
     };
   }
 
-  final display = hasWeight && goalWeight > 0
-      ? '$goalReps x ${_formatWeight(goalWeight)}kg'
-      : '$goalReps ${isTimed ? 'seconds' : 'reps'}';
   return {
     'reps': goalReps,
     'weight': goalWeight,
-    'displayText': display,
+    'displayText': _workingSetText(
+      planInstruction,
+      reps: goalReps,
+      weight: hasWeight && goalWeight > 0 ? goalWeight : null,
+      isTimed: isTimed,
+    ),
     'isOverload': false,
   };
+}
+
+/// Writes the working-set goal in the plan's own words, e.g.
+/// "3-6 Reps x 80% max/kg x 3 sec" -> "4 Reps x 20kg x 3 sec", so the weight
+/// prescription and hold time are never dropped from the goal.
+String _workingSetText(
+  String instruction, {
+  required int reps,
+  double? weight,
+  required bool isTimed,
+}) {
+  final weightText = weight == null ? null : '${_formatWeight(weight)}kg';
+  if (isTimed) return '$reps seconds';
+
+  final repCount = RegExp(
+    r'\d+(?:\s*[-\u2013\u2014]\s*\d+)?\s*(?:x\s*)?reps?\b',
+    caseSensitive: false,
+  );
+  final leadingCount = RegExp(
+    r'^\s*\d+(?:\s*[-\u2013\u2014]\s*\d+)?(?=\s*x\b)',
+    caseSensitive: false,
+  );
+  final String text;
+  if (repCount.hasMatch(instruction)) {
+    text = instruction.replaceFirst(repCount, '$reps Reps');
+  } else if (leadingCount.hasMatch(instruction)) {
+    text = instruction.replaceFirst(leadingCount, '$reps Reps');
+  } else {
+    return weightText == null ? '$reps reps' : '$reps reps x $weightText';
+  }
+  if (weightText == null) return text;
+
+  final weightPrescription = RegExp(
+    r'\d+(?:\.\d+)?\s*%\s*max(?:\s*/\s*kg|\s+weight)?'
+    r'|\d+(?:\.\d+)?(?:\s*-\s*\d+(?:\.\d+)?)?\s*kg',
+    caseSensitive: false,
+  );
+  return weightPrescription.hasMatch(text)
+      ? text.replaceFirst(weightPrescription, weightText)
+      : '$text x $weightText';
 }
 
 String _planInstruction(Map<String, dynamic> currentSet) {
@@ -114,15 +164,9 @@ String _carryWeightIntoWarmup(String instruction, double weight) {
   return '$instruction x $weightText';
 }
 
-({int min, int max})? _repRange(
-  Map<String, dynamic> currentSet, {
-  int? weekNumber,
-}) {
-  if (currentSet['hasWeightTarget'] != true) return null;
-
-  // Weeks 5 and 8 are the hypertrophy phases requested by the client.
-  if (weekNumber == 5 || weekNumber == 8) return (min: 8, max: 10);
-
+/// The rep range comes straight from the plan instruction (e.g. "3-6 Reps",
+/// "80% Max weight x 10-12 Reps", "5-20 Reps each side").
+({int min, int max})? _repRange(Map<String, dynamic> currentSet) {
   final source = currentSet['targetReps']?.toString() ??
       currentSet['instruction']?.toString() ??
       currentSet['goal']?.toString() ??
